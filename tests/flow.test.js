@@ -2,7 +2,9 @@ import assert from "node:assert/strict";
 import { describe, it } from "node:test";
 import { fallbackStep, neighborStep, normalizeWizard, stepIds, wizardSteps } from "../js/flow.js";
 import { buildDesign, defaultState } from "../js/job.js";
-import { belowMinimum, enphaseFit, pw3Fit, recommend, tsiFit } from "../js/layout.js";
+import { belowMinimum, coldVoc, enphaseFit, pw3Fit, recommend, tsiFit } from "../js/layout.js";
+import { inverterById } from "../js/data/devices.js";
+import { applyModule, defaultModuleForBrand, moduleById, pairingWarnings } from "../js/data/modules.js";
 
 function enphase(extra = {}) {
   return {
@@ -26,8 +28,8 @@ describe("wizard steps follow the answers", () => {
     assert.equal(state.circuit, "pv");
     assert.equal(state.batteryCircuitsMain, 0);
     assert.equal(state.batteryCircuitsBranch, 0);
-    assert.equal(neighborStep(state, "edition", 1), "interconnect");
-    assert.equal(neighborStep(state, "interconnect", -1), "edition");
+    assert.equal(neighborStep(state, "battery", 1), "interconnect");
+    assert.equal(neighborStep(state, "interconnect", -1), "battery");
     assert.equal(ids.includes("shareMain"), false);
     assert.equal(ids.includes("neutral"), false);
     assert.equal(neighborStep(state, "roofMain", 1), "length");
@@ -45,7 +47,7 @@ describe("wizard steps follow the answers", () => {
     const ids = stepIds(state);
     assert.equal(ids.includes("circuit"), true);
     assert.equal(ids.includes("batteryOutput"), false);
-    assert.equal(neighborStep(state, "edition", 1), "circuit");
+    assert.equal(neighborStep(state, "batteryCount", 1), "circuit");
     assert.equal(neighborStep(state, "circuit", 1), "interconnect");
     assert.equal(neighborStep(state, "interconnect", -1), "circuit");
   });
@@ -62,7 +64,8 @@ describe("wizard steps follow the answers", () => {
     assert.equal(stepIds(withPowerwall).includes("batteryOutput"), true);
     assert.equal(stepIds(withPowerwall).includes("output"), true);
     assert.equal(stepIds(withPowerwall).includes("branches"), false);
-    assert.equal(stepIds(withPowerwall).includes("isc"), true);
+    assert.equal(stepIds(withPowerwall).includes("isc"), false);
+    assert.equal(stepIds(withPowerwall).includes("parallel"), true);
 
     const expansion = enphase({
       system: "tesla",
@@ -93,7 +96,7 @@ describe("wizard steps follow the answers", () => {
 
   it("lands Back on the previous remaining step when the AC-run screen is removed", () => {
     const state = enphase({ wantsBattery: false, batteryCount: 0 });
-    assert.equal(fallbackStep(state, "circuit"), "edition");
+    assert.equal(fallbackStep(state, "circuit"), "battery");
   });
 
   it("finishes system setup, then the feeder, then branch circuits", () => {
@@ -119,7 +122,14 @@ describe("wizard steps follow the answers", () => {
   });
 
   it("puts Tesla string questions in the branch section, after the feeder", () => {
-    const state = enphase({ system: "tesla", inverterId: "tsi", wantsBattery: false });
+    const state = enphase({
+      system: "tesla",
+      inverterId: "tsi",
+      wantsBattery: false,
+      moduleId: null,
+      moduleCustom: true,
+      moduleIsc: null,
+    });
     const ids = stepIds(state);
     assert.ok(ids.indexOf("length") < ids.indexOf("isc"));
     assert.ok(ids.indexOf("isc") < ids.indexOf("parallel"));
@@ -219,14 +229,18 @@ describe("wizard steps follow the answers", () => {
     const micro = enphase({ wantsBattery: false });
     const microIds = stepIds(micro);
     assert.equal(microIds[microIds.indexOf("inverter") + 1], "panels");
-    assert.equal(microIds[microIds.indexOf("panels") + 1], "fit");
+    assert.equal(microIds[microIds.indexOf("panels") + 1], "moduleBrand");
+    assert.equal(microIds[microIds.indexOf("moduleBrand") + 1], "moduleModel");
     assert.equal(microIds.includes("count"), false);
+    assert.equal(microIds.includes("fit"), true);
 
     const solar = enphase({ system: "tesla", inverterId: "tsi", outputId: "7.6", wantsBattery: false });
     const solarIds = stepIds(solar);
     assert.equal(solarIds[solarIds.indexOf("inverter") + 1], "panels");
-    assert.equal(solarIds[solarIds.indexOf("panels") + 1], "output");
-    assert.equal(solarIds[solarIds.indexOf("output") + 1], "fit");
+    assert.equal(solarIds[solarIds.indexOf("panels") + 1], "moduleBrand");
+    assert.equal(solarIds.includes("output"), true);
+    assert.ok(solarIds.indexOf("moduleModel") < solarIds.indexOf("output"));
+    assert.ok(solarIds.indexOf("edition") < solarIds.indexOf("fit"));
     assert.equal(solarIds.includes("count"), false);
     assert.equal(solarIds.includes("battery"), true);
   });
@@ -252,7 +266,8 @@ describe("wizard steps follow the answers", () => {
     normalizeWizard(alone);
     const ids = stepIds(alone);
     assert.equal(ids[ids.indexOf("inverter") + 1], "panels");
-    assert.equal(ids[ids.indexOf("panels") + 1], "fit");
+    assert.equal(ids[ids.indexOf("panels") + 1], "moduleBrand");
+    assert.ok(ids.indexOf("edition") < ids.indexOf("fit"));
     assert.ok(ids.indexOf("fit") < ids.indexOf("output"));
     assert.equal(ids.includes("count"), false);
     assert.equal(ids.includes("battery"), false);
@@ -387,5 +402,67 @@ describe("wizard steps follow the answers", () => {
       voltage: 240,
     });
     assert.equal(recommend(state).minimum, 2);
+  });
+
+  it("defaults to Qcells Q.TRON 435 W and lists JA Solar 440 W first", () => {
+    const state = defaultState();
+    assert.equal(state.moduleId, "qcells-qtron-435");
+    assert.equal(state.moduleWatts, 435);
+    assert.equal(state.moduleVoc, 39.6);
+    assert.equal(state.moduleIsc, 13.82);
+    assert.equal(state.moduleVmp, 33.14);
+    assert.equal(state.moduleImp, 13.13);
+    assert.equal(state.moduleVocCoeff, -0.24);
+    const ja = defaultModuleForBrand("JA Solar");
+    assert.equal(ja.watts, 440);
+    assert.equal(ja.voc, 39.38);
+    assert.equal(ja.isc, 13.85);
+    assert.equal(ja.confirmZach, true);
+    const fit = coldVoc(39.6, -0.24, -10.1);
+    assert.ok(Math.abs(fit - 42.935904) < 0.001);
+    const design = buildDesign({
+      ...defaultState(),
+      system: "tesla",
+      inverterId: "tsi",
+      outputId: "7.6",
+      panelCount: 26,
+      inverterCount: 2,
+      stateId: "PA",
+      edition: 2020,
+      ambientC: 30,
+      branchOnRoof: false,
+      wantsBattery: false,
+    });
+    assert.ok(design.voltageNote.includes("690.7"));
+    assert.ok(design.voltageNote.includes("-10.1"));
+    assert.equal(design.branch.isc, 13.82);
+  });
+
+  it("warns when a module is outside the micro's pairing range and sizes Q.TRON AC from its micro", () => {
+    const micro = inverterById("iq8");
+    const mod = moduleById("qcells-qtron-435");
+    const warnings = pairingWarnings(micro, mod);
+    assert.ok(warnings.some((text) => text.includes("235")));
+    const ac = moduleById("qcells-qtron-ac-435");
+    assert.equal(ac.integratedMicro.model, "Q.MI.349B-G1");
+    assert.equal(ac.integratedMicro.amps, 1.45);
+    assert.equal(ac.integratedMicro.maxPer20A, 11);
+    const state = enphase({
+      panelCount: 24,
+      inverterCount: 24,
+      moduleId: "qcells-qtron-ac-435",
+      wantsBattery: false,
+      edition: 2023,
+      ambientC: 30,
+      branchOnRoof: false,
+    });
+    applyModule(state, ac);
+    const fit = recommend(state);
+    assert.equal(fit.branches, 3);
+    assert.ok(fit.why.includes("11"));
+    const design = buildDesign(state);
+    assert.equal(design.main.imax, 34.8);
+    assert.equal(design.branch.maxPer, 11);
+    assert.ok(design.flags.some((flag) => flag.text.includes("Q.MI.349B-G1")));
   });
 });

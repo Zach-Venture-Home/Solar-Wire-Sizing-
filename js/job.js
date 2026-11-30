@@ -1,8 +1,9 @@
 /**
  * Turn wizard answers into the two sized runs (main AC and string/branch).
  */
-import { batteryById, inverterById, inverterRating } from "./data/devices.js?v=10";
-import { territoryById } from "./data/states.js?v=10";
+import { batteryById, inverterById, inverterRating } from "./data/devices.js?v=11";
+import { applyModule, catalogModule, moduleById, pairingWarnings, DEFAULT_MODULE_ID } from "./data/modules.js?v=11";
+import { territoryById } from "./data/states.js?v=11";
 import {
   buildConduitResult,
   countCcc,
@@ -11,12 +12,17 @@ import {
   sizeRun,
   splitBranches,
   supplySideNote,
-} from "./engine.js?v=10";
-import { recommend, recommendAc } from "./layout.js?v=10";
+} from "./engine.js?v=11";
+import { coldVoc, recommend, recommendAc } from "./layout.js?v=11";
 
 export function buildDesign(state) {
   const inverter = inverterById(state.inverterId);
-  const rating = inverterRating(inverter, state.voltage, state.outputId);
+  let rating = inverterRating(inverter, state.voltage, state.outputId);
+  const pvModule = catalogModule(state);
+  const integrated = pvModule?.integratedMicro || null;
+  if (integrated && inverter?.role === "micro") {
+    rating = { ...rating, amps: integrated.amps, maxPer20A: integrated.maxPer20A, voltage: 240, verified: true };
+  }
   const pw3System = inverter?.id === "pw3";
   const battery = pw3System || !state.wantsBattery ? null : batteryById(state.batteryId);
   const batteryRating = batteryCurrent(battery, state);
@@ -169,7 +175,16 @@ export function buildDesign(state) {
     ac.feeder.cccDetail = mainCcc;
   }
 
-  const branch = buildBranch(state, inverter, rating, edition, warnings, flags);
+  const branchInverter = integrated && inverter.family !== "enphase"
+    ? { ...inverter, family: "enphase", role: "micro", name: `${pvModule.name} (${integrated.model})`, doc: pvModule.doc, docDate: pvModule.docDate }
+    : inverter;
+  const branchRating = integrated && inverter.family !== "enphase"
+    ? { amps: integrated.amps, maxPer20A: integrated.maxPer20A, voltage: 240, verified: true, output: null }
+    : rating;
+  const branchState = integrated && inverter.family !== "enphase"
+    ? { ...state, inverterCount: Math.max(1, state.panelCount || 1) }
+    : state;
+  const branch = buildBranch(branchState, branchInverter, branchRating, edition, warnings, flags);
 
   let loadSide = null;
   if (state.interconnection === "load" && !gatewayJob) {
@@ -178,6 +193,22 @@ export function buildDesign(state) {
   }
 
   const supply = !gatewayJob && state.interconnection === "supply" ? supplySideNote(edition) : null;
+  const voltageNote = coldVoltageNote(state, inverter, pvModule, integrated, territory, fit);
+  if (voltageNote?.warn) warnings.push(voltageNote.warn);
+  if (voltageNote?.info) flags.push({ level: "info", text: voltageNote.info });
+  if (pvModule?.confirmZach) {
+    flags.push({ level: "warn", text: `${pvModule.name} is on the JA Solar sheet used here. Confirm this model with Zach before it is treated as the job's module.` });
+  }
+  for (const text of pairingWarnings(inverter, pvModule || specFromState(state))) {
+    flags.push({ level: "warn", text });
+  }
+  if (integrated) {
+    flags.push({
+      level: "info",
+      text: `${pvModule.name} includes a ${integrated.model}: ${integrated.amps} A continuous, ${integrated.maxPer20A} per 20 A branch, ${integrated.va} VA. ${pvModule.doc}, ${pvModule.docDate}.`,
+    });
+  }
+
   if (pw3System) {
     const kits = Math.max(0, Number(state.expansionCount) || 0);
     flags.push({
@@ -217,6 +248,8 @@ export function buildDesign(state) {
     expansionCount: Math.max(0, Number(state.expansionCount) || 0),
     units: state.inverterCount,
     fit,
+    pvModule,
+    voltageNote: voltageNote?.info || null,
     powerwall,
     acFeeder: ac.feeder,
     acRoof: ac.roof,
@@ -247,7 +280,11 @@ function sizeAcCoupled(state, edition, sharedCcc, warnings, flags) {
     : "";
   if (state.acFamily === "enphase") {
     const acInverter = inverterById(state.acInverterId);
-    const acRating = inverterRating(acInverter, state.voltage, null);
+    let acRating = inverterRating(acInverter, state.voltage, null);
+    const acMod = catalogModule(state, true);
+    if (acMod?.integratedMicro) {
+      acRating = { ...acRating, amps: acMod.integratedMicro.amps, maxPer20A: acMod.integratedMicro.maxPer20A, voltage: 240 };
+    }
     if (!acInverter || !acRating) return { ...emptyAc(), fit, below };
     const own = countCcc({ circuits: 1, conductorsPerCircuit: 2, neutralCarries: true });
     const ccc = sharedCcc || own;
@@ -501,8 +538,43 @@ export function headline(run) {
   };
 }
 
-export function defaultState() {
+function specFromState(state) {
+  if (!(Number(state.moduleWatts) > 0)) return null;
   return {
+    name: "Custom module",
+    watts: state.moduleWatts,
+    voc: state.moduleVoc,
+    isc: state.moduleIsc,
+    vmp: state.moduleVmp,
+    imp: state.moduleImp,
+  };
+}
+
+function coldVoltageNote(state, inverter, pvModule, integrated, territory, fit) {
+  if (!inverter || inverter.family !== "tesla" || integrated) return null;
+  const voc = Number(state.moduleVoc);
+  if (!(voc > 0)) return null;
+  const tMin = territory?.ashraeMinC;
+  const cold = coldVoc(voc, state.moduleVocCoeff, tMin);
+  if (!cold) {
+    if (!Number.isFinite(Number(state.moduleVocCoeff))) {
+      return { warn: "No Voc temperature coefficient is entered, so the 690.7 cold-voltage check was not run." };
+    }
+    return null;
+  }
+  const per = fit?.plan?.perString || 1;
+  const stringV = cold * per;
+  const limit = inverter.pv?.vMax;
+  const station = territory.ashraeStation || territory.station;
+  const info = `Cold open-circuit voltage is ${round(cold)} V per module at ${tMin}°C (${station}, ASHRAE 99.6% heating dry-bulb). ${per} per string is ${round(stringV)} V, compared with the ${limit} V maximum input (690.7). Coefficient ${state.moduleVocCoeff} %/K${pvModule ? ` from ${pvModule.doc}` : ""}.`;
+  const warn = limit && stringV > limit + 1e-6
+    ? `Cold string voltage ${round(stringV)} V is above the ${limit} V maximum input (690.7).`
+    : null;
+  return { info, warn };
+}
+
+export function defaultState() {
+  const state = {
     voltage: 240,
     inverterId: null,
     outputId: "48",
@@ -557,5 +629,20 @@ export function defaultState() {
     otherCircuitsBranch: 0,
     lengthFt: null,
     branchLengthFt: null,
+    moduleBrand: "Qcells",
+    moduleId: null,
+    moduleCustom: false,
+    moduleVmp: null,
+    moduleImp: null,
+    moduleVocCoeff: null,
+    acModuleBrand: "Qcells",
+    acModuleId: null,
+    acModuleCustom: false,
+    acModuleVmp: null,
+    acModuleImp: null,
+    acModuleVocCoeff: null,
   };
+  applyModule(state, moduleById(DEFAULT_MODULE_ID));
+  applyModule(state, moduleById(DEFAULT_MODULE_ID), true);
+  return state;
 }

@@ -1,10 +1,11 @@
-import { MODULE_NOTE, batteriesFor, inverterById, inverterRating, invertersFor } from "./data/devices.js?v=10";
-import { ROOFTOP_2014 } from "./data/nec.js?v=10";
-import { TERRITORIES, territoryById } from "./data/states.js?v=10";
-import { describeConductor, formatAmps, splitBranches } from "./engine.js?v=10";
-import { FEEDER_RESULT, ROOF_RESULT, fallbackStep, hasBatteries, isPw3System, normalizeWizard, showBatteryInConduit, wizardSteps } from "./flow.js?v=10";
-import { buildDesign, defaultState, headline } from "./job.js?v=10";
-import { belowMinimum, defaultModule, recommend, recommendAc } from "./layout.js?v=10";
+import { MODULE_NOTE, batteriesFor, inverterById, inverterRating, invertersFor } from "./data/devices.js?v=11";
+import { applyModule, defaultModuleForBrand, moduleById, modulesForBrand, pairingWarnings } from "./data/modules.js?v=11";
+import { ROOFTOP_2014 } from "./data/nec.js?v=11";
+import { TERRITORIES, territoryById } from "./data/states.js?v=11";
+import { describeConductor, formatAmps, splitBranches } from "./engine.js?v=11";
+import { FEEDER_RESULT, ROOF_RESULT, fallbackStep, hasBatteries, isPw3System, normalizeWizard, showBatteryInConduit, wizardSteps } from "./flow.js?v=11";
+import { buildDesign, defaultState, headline } from "./job.js?v=11";
+import { belowMinimum, recommend, recommendAc } from "./layout.js?v=11";
 
 const state = defaultState();
 state.editionTouched = false;
@@ -43,13 +44,17 @@ function valid(id) {
     case "system": return !!state.system;
     case "inverter": return !!inv && inv.family === state.system;
     case "output": return !!state.outputId;
-    case "panels": return panelsOk(false);
+    case "panels": return state.panelCount >= 1;
+    case "moduleBrand": return !!state.moduleBrand;
+    case "moduleModel": return moduleReady(false);
     case "fit": return state.inverterCount >= 1;
     case "acCouple": return state.acCouple === true || state.acCouple === false;
     case "acType": return state.acFamily === "enphase" || state.acFamily === "tsi";
     case "acModel": return !!state.acInverterId;
     case "acOutput": return !!state.acOutputId;
-    case "acPanels": return panelsOk(true);
+    case "acPanels": return state.acPanelCount >= 1;
+    case "acModuleBrand": return !!state.acModuleBrand;
+    case "acModuleModel": return moduleReady(true);
     case "acFit": return state.acCount >= 1;
     case "count": return state.inverterCount >= 1;
     case "branches": return (state.microsPerBranch || 1) >= 1;
@@ -72,35 +77,20 @@ function valid(id) {
   }
 }
 
-function panelsOk(ac) {
-  const count = ac ? state.acPanelCount : state.panelCount;
-  const watts = ac ? state.acModuleWatts : state.moduleWatts;
-  const model = ac
-    ? (state.acFamily === "tsi" ? inverterById("tsi") : inverterById(state.acInverterId))
-    : inverterById(state.inverterId);
-  if (!(count >= 1) || !(Number(watts) > 0)) return false;
-  if (model?.pv) {
-    const voc = ac ? state.acModuleVoc : state.moduleVoc;
-    const isc = ac ? state.acModuleIsc : state.moduleIsc;
-    if (!(Number(voc) > 0) || !(Number(isc) > 0)) return false;
+function moduleReady(ac) {
+  const custom = ac ? state.acModuleCustom : state.moduleCustom;
+  const id = ac ? state.acModuleId : state.moduleId;
+  const brand = ac ? state.acModuleBrand : state.moduleBrand;
+  const watts = Number(ac ? state.acModuleWatts : state.moduleWatts);
+  const voc = Number(ac ? state.acModuleVoc : state.moduleVoc);
+  const isc = Number(ac ? state.acModuleIsc : state.moduleIsc);
+  const needsString = ac ? state.acFamily === "tsi" : inverterById(state.inverterId)?.family === "tesla";
+  if (brand === "custom" || custom || id === "custom") {
+    if (!(watts > 0)) return false;
+    if (needsString && (!(voc > 0) || !(isc > 0))) return false;
+    return true;
   }
-  return true;
-}
-
-function seedModule(model, ac) {
-  const seeded = defaultModule(model);
-  if (ac) {
-    state.acModuleWatts = seeded.watts;
-    state.acModuleVoc = seeded.voc;
-    state.acModuleIsc = seeded.isc;
-    state.acFitTouched = false;
-    return;
-  }
-  state.moduleWatts = seeded.watts;
-  state.moduleVoc = seeded.voc;
-  state.moduleIsc = seeded.needsString ? seeded.isc : null;
-  state.fitTouched = false;
-  state.stringsTouched = false;
+  return !!moduleById(id);
 }
 
 function choice(id, title, sub, selected, meta = "") {
@@ -123,31 +113,80 @@ function stepper(name, value, label) {
 }
 
 function panelBody(ac) {
-  const model = ac
-    ? (state.acFamily === "tsi" ? inverterById("tsi") : inverterById(state.acInverterId))
-    : inverterById(state.inverterId);
-  const needs = Boolean(model?.pv);
   const countName = ac ? "acPanelCount" : "panelCount";
-  const wattsName = ac ? "acModuleWatts" : "moduleWatts";
-  const vocName = ac ? "acModuleVoc" : "moduleVoc";
-  const iscName = ac ? "acModuleIsc" : "moduleIsc";
+  const count = ac ? state.acPanelCount : state.panelCount;
+  return {
+    help: "The next screens pick the module. The usual module is a Qcells Q.TRON 435 W.",
+    html: stepper(countName, count || 1, "Number of panels"),
+  };
+}
+
+function specCard(mod) {
+  const micro = mod.integratedMicro
+    ? `<p class="hint">Integrated ${esc(mod.integratedMicro.model)}: ${esc(mod.integratedMicro.amps)} A, ${esc(mod.integratedMicro.maxPer20A)} per 20 A branch. The datasheet lists this Qcells micro.</p>`
+    : "";
+  const confirm = mod.confirmZach ? `<p class="hint">Confirm this JA Solar model with Zach.</p>` : "";
+  return `<div class="callout info"><strong>${esc(mod.name)}</strong>
+    Pmax ${esc(mod.watts)} W · Voc ${esc(mod.voc)} V · Isc ${esc(mod.isc)} A · Vmp ${esc(mod.vmp)} V · Imp ${esc(mod.imp)} A · Voc coefficient ${esc(mod.vocCoeffPctPerK)} %/K.
+    ${esc(mod.doc)}, ${esc(mod.docDate)}.
+    ${micro}${confirm}</div>`;
+}
+
+function customFields(ac) {
+  const prefix = ac ? "acModule" : "module";
   const watts = ac ? state.acModuleWatts : state.moduleWatts;
   const voc = ac ? state.acModuleVoc : state.moduleVoc;
   const isc = ac ? state.acModuleIsc : state.moduleIsc;
-  const count = ac ? state.acPanelCount : state.panelCount;
-  const range = model?.module?.watts;
-  const hint = range
-    ? `${model.name} is commonly paired with ${range[0]}–${range[1]} W modules. ${watts} W is the middle of that range. Edit it to match the module.`
-    : "400 W, 40 V Voc, and 13 A Isc are starting values for a typical module. Edit them to match the module data sheet.";
+  const vmp = ac ? state.acModuleVmp : state.moduleVmp;
+  const imp = ac ? state.acModuleImp : state.moduleImp;
+  const coeff = ac ? state.acModuleVocCoeff : state.moduleVocCoeff;
+  const field = (id, label, value) => `<div class="field"><label for="${prefix}${id}">${label}</label><input id="${prefix}${id}" inputmode="decimal" value="${esc(value ?? "")}"></div>`;
+  return `${field("Watts", "Module wattage (W)", watts)}
+    ${field("Voc", "Module Voc (V)", voc)}
+    ${field("Isc", "Module Isc (A)", isc)}
+    ${field("Vmp", "Module Vmp (V)", vmp)}
+    ${field("Imp", "Module Imp (A)", imp)}
+    ${field("VocCoeff", "Voc temperature coefficient (%/K)", coeff)}
+    <p class="hint">Leave the coefficient blank only if the sheet does not print one. The cold-voltage check needs it.</p>`;
+}
+
+function moduleBrandBody(ac) {
+  const brand = ac ? state.acModuleBrand : state.moduleBrand;
+  const custom = (ac ? state.acModuleCustom : state.moduleCustom) || brand === "custom";
   return {
-    help: needs
-      ? "Panel count, wattage, Voc, and Isc set the minimum number of units. Voc and Isc are used for the string check."
-      : "One microinverter per panel. Wattage is the module nameplate. It does not change how many micros are needed.",
-    html: `${stepper(countName, count || 1, "Number of panels")}
-      <div class="field"><label for="${wattsName}">Module wattage (W)</label><input id="${wattsName}" inputmode="decimal" value="${esc(watts ?? "")}"></div>
-      ${needs ? `<div class="field"><label for="${vocName}">Module Voc (V)</label><input id="${vocName}" inputmode="decimal" value="${esc(voc ?? "")}"></div>
-      <div class="field"><label for="${iscName}">Module Isc (A)</label><input id="${iscName}" inputmode="decimal" value="${esc(isc ?? "")}"></div>` : ""}
-      <p class="hint">${esc(hint)}</p>`,
+    help: "Qcells Q.TRON 435 W is the usual module. JA Solar 440 W is the usual JA module.",
+    html: `<div class="choices">${choice("Qcells", "Qcells", "Q.TRON 435 W is the default", brand === "Qcells")}
+      ${choice("JA Solar", "JA Solar", "440 W is the default in this brand. Confirm the model with Zach.", brand === "JA Solar")}
+      ${choice("custom", "Other / custom", "Type the module sheet yourself", brand === "custom")}</div>
+      ${custom ? customFields(ac) : ""}`,
+  };
+}
+
+function moduleModelBody(ac) {
+  const brand = ac ? state.acModuleBrand : state.moduleBrand;
+  const selected = ac ? state.acModuleId : state.moduleId;
+  const editing = ac ? state.acModuleCustom : state.moduleCustom;
+  if (editing) {
+    return { help: "These numbers are used for the count and the string check.", html: customFields(ac) };
+  }
+  const cards = modulesForBrand(brand).map((mod) => choice(
+    mod.id,
+    mod.name,
+    mod.integratedMicro ? `Integrated ${mod.integratedMicro.model}` : `${mod.watts} W`,
+    selected === mod.id,
+    mod.confirmZach ? "Confirm model with Zach" : mod.doc,
+  )).join("");
+  const mod = moduleById(selected);
+  const micro = ac
+    ? (state.acFamily === "enphase" ? inverterById(state.acInverterId) : inverterById("tsi"))
+    : inverterById(state.inverterId);
+  const warnings = mod && micro?.role === "micro" ? pairingWarnings(micro, mod) : [];
+  return {
+    help: "Specs are filled from the datasheet. Edit only for a module that is not in the list.",
+    html: `<div class="choices">${cards}</div>
+      ${mod ? specCard(mod) : ""}
+      ${warnings.map((text) => `<div class="callout warn">${esc(text)}</div>`).join("")}
+      ${mod ? `<p class="hint"><button type="button" class="linkish" data-pick="edit-module">Edit</button> these numbers for a one-off module.</p>` : ""}`,
   };
 }
 
@@ -222,6 +261,8 @@ function bodyFor(id) {
     return { help, html: `<div class="choices">${cards}</div>` };
   }
   if (id === "panels" || id === "acPanels") return panelBody(id === "acPanels");
+  if (id === "moduleBrand" || id === "acModuleBrand") return moduleBrandBody(id === "acModuleBrand");
+  if (id === "moduleModel" || id === "acModuleModel") return moduleModelBody(id === "acModuleModel");
   if (id === "fit" || id === "acFit") return fitBody(id === "acFit");
   if (id === "acCouple") {
     return {
@@ -599,6 +640,7 @@ function renderResults() {
     ${design.warnings.map((w) => `<div class="callout warn"><strong>Check this.</strong> ${esc(w)}</div>`).join("")}
     ${design.acCoupled ? `<div class="callout info"><strong>AC-coupled to Gateway 3.</strong> Enphase PV is on the Gateway backup side, per Tesla third-party AC-coupling guidance. Confirm frequency-shift compatibility at design. ${esc(design.powerwall?.units || 1)} Powerwall 3 unit(s), each on its own circuit. Expansion units add no AC current. 48 A is the datasheet default. Any other output setting is from the System Design Guide. A line-side tap is not used, and the 120% rule at the main panel does not govern these runs.</div>` : ""}
     ${design.pw3System ? `<div class="callout info"><strong>Powerwall 3 to Gateway 3.</strong> ${esc(design.units)} Powerwall 3 unit(s) at ${esc(formatNameplate(design.rating.amps))} A each. This sizes one of those circuits. ${esc(design.expansionCount)} expansion kit(s) add no AC current. ${esc(design.fit?.why || "")} A line-side tap is not used, and the 120% rule at the main panel does not govern.</div>` : ""}
+    ${design.voltageNote ? `<div class="callout info"><strong>Cold open-circuit voltage.</strong> ${esc(design.voltageNote)}</div>` : ""}
     <div class="run-block">
       <h2>${esc(titles.feeder)}</h2>
       ${tiles(mainH, design.main)}
@@ -849,9 +891,15 @@ function readNumbers() {
   readOptionalNumber("moduleIsc", "moduleIsc", () => { state.fitTouched = false; state.stringsTouched = false; });
   readOptionalNumber("moduleWatts", "moduleWatts", () => { state.fitTouched = false; state.stringsTouched = false; });
   readOptionalNumber("moduleVoc", "moduleVoc", () => { state.fitTouched = false; state.stringsTouched = false; });
+  readOptionalNumber("moduleVmp", "moduleVmp", () => { state.fitTouched = false; state.stringsTouched = false; });
+  readOptionalNumber("moduleImp", "moduleImp", () => { state.fitTouched = false; });
+  readOptionalNumber("moduleVocCoeff", "moduleVocCoeff", () => { state.fitTouched = false; state.stringsTouched = false; });
   readOptionalNumber("acModuleWatts", "acModuleWatts", () => { state.acFitTouched = false; });
   readOptionalNumber("acModuleVoc", "acModuleVoc", () => { state.acFitTouched = false; });
   readOptionalNumber("acModuleIsc", "acModuleIsc", () => { state.acFitTouched = false; });
+  readOptionalNumber("acModuleVmp", "acModuleVmp", () => { state.acFitTouched = false; });
+  readOptionalNumber("acModuleImp", "acModuleImp", () => { state.acFitTouched = false; });
+  readOptionalNumber("acModuleVocCoeff", "acModuleVocCoeff", () => { state.acFitTouched = false; });
   const length = document.getElementById("lengthFt");
   if (length) state.lengthFt = length.value === "" ? null : Number(length.value);
   const branchLength = document.getElementById("branchLengthFt");
@@ -893,12 +941,35 @@ function pick(id) {
     state.branchesInConduit = null;
     state.expansionCount = 0;
     state.acCouple = null;
-    seedModule(inv, false);
+    if (!state.moduleId) applyModule(state, moduleById("qcells-qtron-435"));
     const fit = recommend(state);
     if (fit) state.inverterCount = Math.max(1, fit.minimum);
   } else if (step === "output") {
     state.outputId = id;
     if (inverterById(state.inverterId)?.id === "tsi") state.fitTouched = false;
+  } else if (step === "moduleBrand" || step === "acModuleBrand") {
+    const ac = step === "acModuleBrand";
+    if (id === "custom") {
+      if (ac) {
+        state.acModuleBrand = "custom";
+        state.acModuleCustom = true;
+        state.acModuleId = "custom";
+      } else {
+        state.moduleBrand = "custom";
+        state.moduleCustom = true;
+        state.moduleId = "custom";
+      }
+    } else {
+      applyModule(state, defaultModuleForBrand(id), ac);
+    }
+  } else if (step === "moduleModel" || step === "acModuleModel") {
+    const ac = step === "acModuleModel";
+    if (id === "edit-module") {
+      if (ac) state.acModuleCustom = true;
+      else state.moduleCustom = true;
+    } else {
+      applyModule(state, moduleById(id), ac);
+    }
   } else if (step === "acCouple") {
     state.acCouple = id === "yes";
     if (!state.acCouple) {
@@ -911,13 +982,10 @@ function pick(id) {
     state.acFamily = id;
     state.acFitTouched = false;
     state.acInverterId = id === "tsi" ? "tsi" : null;
-    if (id === "tsi") {
-      state.acOutputId = state.acOutputId || "7.6";
-      seedModule(inverterById("tsi"), true);
-    }
+    if (id === "tsi") state.acOutputId = state.acOutputId || "7.6";
+    if (!state.acModuleId) applyModule(state, moduleById("qcells-qtron-435"), true);
   } else if (step === "acModel") {
     state.acInverterId = id;
-    seedModule(inverterById(id), true);
     const fit = recommendAc(state);
     if (fit) state.acCount = Math.max(1, fit.minimum);
   } else if (step === "acOutput") {
@@ -942,6 +1010,8 @@ function pick(id) {
     const place = territoryById(id);
     if (!state.editionTouched) state.edition = place.edition;
     if (!state.ambientTouched) state.ambientC = place.ambientC;
+    const fit = recommend(state);
+    if (fit && !state.fitTouched) state.inverterCount = Math.max(1, fit.minimum);
   } else if (step === "edition") {
     state.edition = Number(id);
     state.editionTouched = true;

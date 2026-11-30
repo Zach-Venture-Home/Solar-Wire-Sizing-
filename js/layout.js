@@ -2,7 +2,9 @@
  * Minimum inverter or Powerwall count from the panel count and the
  * datasheet limits already stored on each device.
  */
-import { inverterById, inverterRating } from "./data/devices.js?v=10";
+import { inverterById, inverterRating } from "./data/devices.js?v=11";
+import { catalogModule } from "./data/modules.js?v=11";
+import { territoryById } from "./data/states.js?v=11";
 
 export function defaultModule(inverter) {
   if (inverter?.module?.watts) {
@@ -17,6 +19,21 @@ export function defaultModule(inverter) {
 
 export function belowMinimum(count, minimum) {
   return Number(count) < Number(minimum);
+}
+
+/** 690.7 cold open-circuit voltage. coeffPctPerK is the datasheet βVoc in %/K. */
+export function coldVoc(voc, coeffPctPerK, tMinC) {
+  const v = Number(voc);
+  const coeff = Number(coeffPctPerK);
+  const tMin = Number(tMinC);
+  if (!(v > 0) || !Number.isFinite(coeff) || !Number.isFinite(tMin)) return null;
+  return v * (1 + (coeff / 100) * (tMin - 25));
+}
+
+function designTemp(state) {
+  const place = territoryById(state.stateId);
+  if (!place || !Number.isFinite(place.ashraeMinC)) return null;
+  return { tMin: place.ashraeMinC, station: place.ashraeStation || place.station };
 }
 
 export function enphaseFit(panelCount, maxPerBranch) {
@@ -34,13 +51,17 @@ export function enphaseFit(panelCount, maxPerBranch) {
   };
 }
 
-export function tsiFit({ panelCount, watts, voc, isc, acWatts, pv }) {
+export function tsiFit({ panelCount, watts, voc, isc, acWatts, pv, vmp, vocCoeff, tMin, vAbsMax }) {
   return stringFit({
     panelCount,
     watts,
     voc,
     isc,
     pv,
+    vmp,
+    vocCoeff,
+    tMin,
+    vAbsMax: vAbsMax ?? pv?.vMax,
     maxDc: (Number(acWatts) || 0) * (pv?.dcAc || 1.7),
     powerWhy: (panels, dcW, maxDc, units) =>
       `${panels} × ${num(watts)} W = ${num(dcW)} W. Max DC ${num(maxDc)} W per inverter (1.7 × ${num(acWatts)} W) = ${units} inverter${units === 1 ? "" : "s"}.`,
@@ -49,7 +70,7 @@ export function tsiFit({ panelCount, watts, voc, isc, acWatts, pv }) {
   });
 }
 
-export function pw3Fit({ panelCount, watts, voc, isc, pv }) {
+export function pw3Fit({ panelCount, watts, voc, isc, pv, vmp, vocCoeff, tMin, vAbsMax }) {
   const stcW = (pv?.stcKw || 20) * 1000;
   return stringFit({
     panelCount,
@@ -57,6 +78,10 @@ export function pw3Fit({ panelCount, watts, voc, isc, pv }) {
     voc,
     isc,
     pv,
+    vmp,
+    vocCoeff,
+    tMin,
+    vAbsMax: vAbsMax ?? pv?.vMax,
     maxDc: stcW,
     powerWhy: (panels, dcW, maxDc, units) =>
       `${panels} × ${num(watts)} W = ${num(dcW)} W. Max ${num(maxDc / 1000)} kW STC per Powerwall 3 = ${units} unit${units === 1 ? "" : "s"}.`,
@@ -70,45 +95,83 @@ export function recommend(state) {
   const inv = inverterById(state.inverterId);
   if (!inv) return null;
   const rating = inverterRating(inv, state.voltage, state.outputId);
+  const mod = catalogModule(state);
+  const micro = mod?.integratedMicro;
+  if (micro && inv.role === "micro") {
+    const fit = enphaseFit(state.panelCount, micro.maxPer20A);
+    fit.why = `${state.panelCount} ${mod.name} modules, each with a ${micro.model}. ${fit.why}`;
+    if (rating && Math.abs(rating.amps - micro.amps) > 0.01) {
+      fit.warnings.push(`${mod.name} includes the ${micro.model} (${micro.amps} A, ${micro.maxPer20A} per 20 A branch). That micro sizes the branches, not the ${inv.name} selected earlier.`);
+    }
+    return fit;
+  }
+  if (micro && (inv.id === "tsi" || inv.id === "pw3")) {
+    const branches = Math.max(1, Math.ceil((Number(state.panelCount) || 0) / micro.maxPer20A));
+    return {
+      count: Math.max(1, state.inverterCount || 1),
+      minimum: 1,
+      branches,
+      why: `${mod.name} includes a ${micro.model}. These panels are AC modules, so they do not add ${inv.name} units. ${state.panelCount} ÷ max ${micro.maxPer20A} per branch = ${branches} branches.`,
+      warnings: [`${mod.name} is an AC module. The roof run is sized from the ${micro.model}, not as a DC string.`],
+      kind: inv.id,
+      plan: null,
+    };
+  }
+  const temp = designTemp(state);
+  const stringArgs = {
+    panelCount: state.panelCount,
+    watts: state.moduleWatts,
+    voc: state.moduleVoc,
+    isc: state.moduleIsc,
+    vmp: state.moduleVmp,
+    vocCoeff: state.moduleVocCoeff,
+    tMin: temp?.tMin,
+  };
   if (inv.role === "micro") return enphaseFit(state.panelCount, rating?.maxPer20A || inv.maxPer20A || 1);
   if (inv.id === "tsi") {
-    return tsiFit({
-      panelCount: state.panelCount,
-      watts: state.moduleWatts,
-      voc: state.moduleVoc,
-      isc: state.moduleIsc,
-      acWatts: (rating?.output?.kw || 7.6) * 1000,
-      pv: inv.pv,
-    });
+    return tsiFit({ ...stringArgs, acWatts: (rating?.output?.kw || 7.6) * 1000, pv: inv.pv });
   }
-  if (inv.id === "pw3") {
-    return pw3Fit({
-      panelCount: state.panelCount,
-      watts: state.moduleWatts,
-      voc: state.moduleVoc,
-      isc: state.moduleIsc,
-      pv: inv.pv,
-    });
-  }
+  if (inv.id === "pw3") return pw3Fit({ ...stringArgs, pv: inv.pv });
   return null;
 }
 
 export function recommendAc(state) {
   if (state.acCouple !== true) return null;
+  const mod = catalogModule(state, true);
+  const temp = designTemp(state);
   if (state.acFamily === "enphase") {
     const inv = inverterById(state.acInverterId);
     if (!inv) return null;
     const rating = inverterRating(inv, state.voltage, null);
-    return enphaseFit(state.acPanelCount, rating?.maxPer20A || inv.maxPer20A || 1);
+    const per = mod?.integratedMicro?.maxPer20A || rating?.maxPer20A || inv.maxPer20A || 1;
+    const fit = enphaseFit(state.acPanelCount, per);
+    if (mod?.integratedMicro) {
+      fit.why = `${state.acPanelCount} ${mod.name} modules, each with a ${mod.integratedMicro.model}. ${fit.why}`;
+    }
+    return fit;
   }
   if (state.acFamily === "tsi") {
     const inv = inverterById("tsi");
     const rating = inverterRating(inv, 240, state.acOutputId || "7.6");
+    if (mod?.integratedMicro) {
+      const branches = Math.max(1, Math.ceil((Number(state.acPanelCount) || 0) / mod.integratedMicro.maxPer20A));
+      return {
+        count: 1,
+        minimum: 1,
+        branches,
+        why: `${mod.name} includes a ${mod.integratedMicro.model}. ${state.acPanelCount} ÷ max ${mod.integratedMicro.maxPer20A} per branch = ${branches} branches.`,
+        warnings: [`${mod.name} is an AC module, so it is not a DC string on the Solar Inverter.`],
+        kind: "tsi",
+      };
+    }
     return tsiFit({
       panelCount: state.acPanelCount,
       watts: state.acModuleWatts,
       voc: state.acModuleVoc,
       isc: state.acModuleIsc,
+      vmp: state.acModuleVmp,
+      vocCoeff: state.acModuleVocCoeff,
+      tMin: temp?.tMin,
       acWatts: (rating?.output?.kw || 7.6) * 1000,
       pv: inv.pv,
     });
@@ -116,21 +179,32 @@ export function recommendAc(state) {
   return null;
 }
 
-function stringFit({ panelCount, watts, voc, isc, pv, maxDc, powerWhy, unitWord, kind, expansions }) {
+function stringFit({ panelCount, watts, voc, isc, pv, vmp, vocCoeff, tMin, vAbsMax, maxDc, powerWhy, unitWord, kind, expansions }) {
   const panels = Math.max(0, Math.round(Number(panelCount) || 0));
-  const plan = modulesPerString(panels, voc, pv?.vmppt?.[0] ?? 60, pv?.vmppt?.[1] ?? 480);
+  const vocCold = coldVoc(voc, vocCoeff, tMin);
+  const plan = modulesPerString(panels, voc, pv?.vmppt?.[0] ?? 60, pv?.vmppt?.[1] ?? 480, {
+    vmp,
+    vocCold,
+    vAbsMax,
+  });
   const inputs = stringInputs(pv, isc);
   const unitsStrings = Math.max(1, Math.ceil(plan.strings / Math.max(1, inputs.maxStrings) - 1e-9));
   const dcW = panels * (Number(watts) || 0);
   const unitsPower = unitsFor(dcW, maxDc);
   const minimum = Math.max(unitsPower, unitsStrings, 1);
   const word = (n) => `${n} ${unitWord}${n === 1 ? "" : "s"}`;
-  const why = unitsPower >= unitsStrings
+  const coldNote = vocCold
+    ? ` Cold Voc ${num(vocCold)} V at ${num(tMin)}°C (690.7).`
+    : "";
+  const why = (unitsPower >= unitsStrings
     ? powerWhy(panels, dcW, maxDc, unitsPower)
-    : `${panels} panels ÷ ${plan.perString} per string (Voc ${num(voc)} V in the ${plan.vMin}–${plan.vMax} V window) = ${plan.strings} strings. ${inputs.note}. ${plan.strings} ÷ ${inputs.maxStrings} MPPT inputs = ${word(unitsStrings)}.`;
+    : `${panels} panels ÷ ${plan.perString} per string (Voc ${num(voc)} V in the ${plan.vMin}–${plan.vMax} V window) = ${plan.strings} strings. ${inputs.note}. ${plan.strings} ÷ ${inputs.maxStrings} MPPT inputs = ${word(unitsStrings)}.`) + coldNote;
   const warnings = [];
   if (Number(voc) > 0 && !plan.voltageOk) {
-    warnings.push(`Module Voc ${num(voc)} V does not land in the ${plan.vMin}–${plan.vMax} V window for these panels.`);
+    warnings.push(`Module voltage does not land in the ${plan.vMin}–${plan.vMax} V window for these panels.`);
+  }
+  if (plan.coldOver) {
+    warnings.push(`Cold Voc of a full string is above the ${num(vAbsMax)} V maximum input (690.7).`);
   }
   if (inputs.over) warnings.push(inputs.note);
   return {
@@ -147,20 +221,27 @@ function stringFit({ panelCount, watts, voc, isc, pv, maxDc, powerWhy, unitWord,
   };
 }
 
-function modulesPerString(panelCount, voc, vMin, vMax) {
+function modulesPerString(panelCount, voc, vMin, vMax, extra = {}) {
   const panels = Math.max(1, Math.round(Number(panelCount) || 1));
   const v = Number(voc);
-  if (!(v > 0)) {
-    return { perString: panels, strings: 1, minMods: 1, maxMods: panels, voltageOk: false, vMin, vMax };
+  const operating = Number(extra.vmp) > 0 ? Number(extra.vmp) : v;
+  if (!(operating > 0)) {
+    return { perString: panels, strings: 1, minMods: 1, maxMods: panels, voltageOk: false, vMin, vMax, vocCold: extra.vocCold || null };
   }
-  const rawMax = Math.floor(vMax / v);
-  const maxMods = Math.max(1, rawMax);
-  const minMods = Math.max(1, Math.ceil(vMin / v));
+  const windowMax = Math.floor(vMax / operating);
+  const coldMax = Number(extra.vocCold) > 0 && Number(extra.vAbsMax) > 0
+    ? Math.floor(extra.vAbsMax / extra.vocCold)
+    : Infinity;
+  const rawMax = Math.min(windowMax, coldMax);
+  const maxMods = Math.max(1, Number.isFinite(rawMax) ? rawMax : 1);
+  const minMods = Math.max(1, Math.ceil(vMin / operating));
   let perString = Math.min(panels, maxMods);
-  const voltageOk = rawMax >= 1 && perString >= minMods && perString * v <= vMax + 1e-9 && perString * v + 1e-9 >= vMin;
-  if (!voltageOk && perString < minMods) perString = Math.min(panels, minMods);
+  const inWindow = windowMax >= 1 && perString >= minMods && perString * operating <= vMax + 1e-9 && perString * operating + 1e-9 >= vMin;
+  const coldOver = Number(extra.vocCold) > 0 && Number(extra.vAbsMax) > 0 && perString * extra.vocCold > extra.vAbsMax + 1e-6;
+  const voltageOk = inWindow && !coldOver;
+  if (!inWindow && perString < minMods) perString = Math.min(panels, minMods);
   const strings = Math.max(1, Math.ceil(panels / Math.max(1, perString)));
-  return { perString, strings, minMods, maxMods, voltageOk, vMin, vMax };
+  return { perString, strings, minMods, maxMods, voltageOk, coldOver, vMin, vMax, vocCold: extra.vocCold || null };
 }
 
 function stringInputs(pv, isc) {

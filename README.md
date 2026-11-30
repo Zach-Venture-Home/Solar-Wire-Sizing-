@@ -34,7 +34,7 @@ Covered cases include:
 
 One question per screen, with Back and Next. The progress bar names the section.
 
-1. **System setup.** Enphase or Tesla, then the inverter. The next question is how many panels, with module wattage, and with module Voc and Isc when the inverter is a Tesla string inverter or Powerwall 3. Those fields start with editable defaults. The app then fills in the minimum number of micros, Solar Inverters, or Powerwall 3 units that fit the data sheet, with a one-line reason, and you can override it with + or −. A count below that minimum shows a warning. Enphase is one micro per panel, split into 20 A branches at the data-sheet maximum per branch. Tesla Solar Inverter and Powerwall 3 use max DC input, MPPT count, per-MPPT current, and the string voltage window. Powerwall expansion kits default to 0 and add no AC current. On Powerwall 3, the next question is whether any other inverter is AC-coupled. Only a Yes asks for that inverter's type, model, and panel count, and fills its count the same way. Batteries are asked only for Enphase and for a Tesla Solar Inverter (model and count only if you add them). Powerwall 3 does not ask "how many inverters" or "are you adding batteries." State and NEC edition follow. The state suggests the edition and a design temperature. Both can be changed.
+1. **System setup.** Enphase or Tesla, then the inverter, then how many panels. The next screens are the module brand and model. Qcells Q.TRON 435 W is selected by default. Inside JA Solar, the 440 W model is first. Specs fill in from the datasheet and stay read-only, with an Edit link and an Other / custom choice for a module that is not listed. The app then fills in the minimum number of micros, Solar Inverters, or Powerwall 3 units, with a one-line reason, and you can override it with + or −. A count below that minimum shows a warning. Enphase is one micro per panel, split into 20 A branches. A Q.TRON AC module uses the integrated micro printed on its datasheet. Tesla string length uses the module Vmp inside the MPPT window, and the cold open-circuit voltage from the Voc temperature coefficient and the state's ASHRAE 99.6% heating dry-bulb (690.7). Powerwall expansion kits default to 0. On Powerwall 3, AC coupling is a Yes/No; only Yes asks for that inverter's panels and module. Batteries are asked only for Enphase and for a Tesla Solar Inverter. The state suggests the edition and a design temperature. Both can be changed.
 2. **Feeder run** (combiner or inverter to the disconnect and interconnection). Which output is on that run, only if there are batteries. Then how it lands, conductor, terminals, insulation, conduit, outdoor temperature, whether that run is on the roof, other circuits in the conduit from the combiner to the interconnection, and an optional length. The feeder always includes a neutral, counted as a current-carrying conductor and in the fill, the same size as the ungrounded conductors.
 3. **Roof run** (array down to the combiner or inverter). Enphase branch grouping, or Tesla module Isc and strings in parallel, then whether that run is on the roof, how many of those circuits share the conduit from the roof down, anything else in that conduit, and an optional length. Roof-run, branch, and string conduits do not include a neutral. A Powerwall circuit includes a neutral only when that circuit is in the feeder conduit; on its own it is L1, L2, and the equipment ground.
 4. **Results.**
@@ -100,7 +100,19 @@ Currents are the maximum continuous output current from the data sheets in the p
 
 The older Venture Home cheat sheet used 1.58 A for the IQ8HC. The July 2026 IQ8HC sheet is 1.60 A. This tool uses 1.60 A. 1.58 A is the IQ8H-240.
 
-Module power, Isc, and voltage windows shown in the wizard are the limits printed on those same sheets.
+Module power, Isc, and voltage windows shown for the microinverters are the limits printed on those same sheets.
+
+## Modules
+
+The module list is the panels Venture Home installs. The default is Qcells Q.TRON BLK M-G2+ 435 W. Inside JA Solar, JAM54D40 440/GB is first. JA Solar models should be confirmed with Zach before a job relies on them: the electrical values are from the global JAM54D40 GB sheet on jasolar.com, which is UL-marked, and not from a separate US all-black datasheet.
+
+| Module | Pmax | Voc | Isc | Vmp | Imp | βVoc | Source |
+|---|---|---|---|---|---|---|---|
+| Q.TRON BLK M-G2+ 425/430/435/440 W | 425–440 W | 39.03–39.88 V | 13.66–13.90 A | 32.74–33.33 V | 12.98–13.20 A | −0.24 %/K | Q.TRON_BLK_M-G2+_series_DCA_420-440_2026-04_Rev02_NA |
+| Q.TRON AC 425/430/435/440 W | same DC row as the BLK M-G2+ bin | same | same | same | same | −0.24 %/K | Q.TRON_AC_MODULE_series_DCA_420-440_2026-08_Rev03_NA. Integrated micro Q.MI.349B-G1, 1.45 A, 349 VA, 11 per 20 A branch |
+| JAM54D40 420/425/430/435/440/445 GB | 420–445 W | 38.28–39.65 V | 13.65–13.90 A | 32.38–33.64 V | 12.97–13.23 A | −0.260 %/°C | JAM54D40 GB, Global-EN-20240314A, jasolar.com |
+
+Q.TRON 435 W STC is 435 W, 39.60 V Voc, 13.82 A Isc, 33.14 V Vmp, 13.13 A Imp. JAM54D40 440/GB STC is 440 W, 39.38 V Voc, 13.85 A Isc, 33.37 V Vmp, 13.18 A Imp. The August 2026 Q.TRON AC sheet names the micro Q.MI.349B-G1. It does not name an Enphase IQ8. Branch sizing uses the micro on that sheet.
 
 ## Values to treat carefully
 
