@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import { describe, it } from "node:test";
 import { fallbackStep, neighborStep, normalizeWizard, stepIds, wizardSteps } from "../js/flow.js";
-import { defaultState } from "../js/job.js";
+import { buildDesign, defaultState } from "../js/job.js";
 
 function enphase(extra = {}) {
   return {
@@ -161,5 +161,42 @@ describe("wizard steps follow the answers", () => {
     assert.equal(ids.includes("circuit"), true);
     assert.ok(wizardSteps(teslaBattery).every((item) => !/this conduit|main conduit/i.test(item.title)));
     assert.equal(wizardSteps(enphaseBattery).find((item) => item.id === "shareMain").sectionLabel, "Feeder run");
+  });
+
+  it("offers an AC-coupled Powerwall 3 on Enphase and lands both runs in the Gateway", () => {
+    const state = enphase({
+      wantsBattery: true,
+      batteryCount: 2,
+      batteryId: "pw3ac",
+      batteryOutputId: "48",
+      batteryCircuitsMain: 1,
+      edition: 2023,
+      ambientC: 30,
+      branchOnRoof: false,
+      branchesInConduit: 1,
+      neutral: "none",
+      interconnection: "supply",
+    });
+    normalizeWizard(state);
+    const ids = stepIds(state);
+    assert.equal(ids.includes("gateway"), true);
+    assert.equal(ids.includes("interconnect"), false);
+    assert.equal(ids.includes("panel"), false);
+    assert.equal(ids.includes("circuit"), false);
+    assert.equal(ids.includes("batteryOutput"), true);
+    assert.equal(state.interconnection, "gateway");
+    assert.equal(state.circuit, "pv");
+    assert.ok(ids.every((id) => !/supply/.test(id)));
+    const design = buildDesign(state);
+    assert.equal(design.acCoupled, true);
+    assert.equal(design.main.imax, 16);
+    assert.equal(design.powerwall.imax, 48);
+    assert.equal(design.powerwall.units, 2);
+    assert.equal(design.loadSide, null);
+    assert.equal(design.supply, null);
+    assert.equal(design.main.ccc.count, 4);
+    assert.equal(design.powerwall.sharedConduit, true);
+    assert.equal(design.powerwall.ocpd, 60);
+    assert.ok(design.flags.some((flag) => flag.text.includes("frequency-shift")));
   });
 });

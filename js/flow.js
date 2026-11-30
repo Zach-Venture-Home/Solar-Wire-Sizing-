@@ -2,7 +2,7 @@
  * Which wizard screens apply, in section order:
  * system setup, then the feeder, then branch circuits and strings, then results.
  */
-import { batteryById, inverterById } from "./data/devices.js?v=6";
+import { batteryById, inverterById } from "./data/devices.js?v=7";
 
 export const SECTION_LABELS = {
   setup: "System setup",
@@ -16,6 +16,10 @@ export const ROOF_RESULT = "Roof run: array to combiner";
 
 function step(id, title, section) {
   return { id, title, section, sectionLabel: SECTION_LABELS[section] };
+}
+
+export function isEnphaseAcCoupled(state) {
+  return state.system === "enphase" && state.batteryId === "pw3ac" && hasBatteries(state);
 }
 
 export function hasBatteries(state) {
@@ -50,6 +54,10 @@ export function normalizeWizard(state) {
     state.batteryCircuitsMain = 0;
   }
   if (!hasAcBattery(state)) state.batteryCircuitsBranch = 0;
+  if (isEnphaseAcCoupled(state)) {
+    state.circuit = "pv";
+    state.interconnection = "gateway";
+  }
   return state;
 }
 
@@ -72,30 +80,38 @@ export function wizardSteps(state) {
   if (batteries) {
     list.push(step("batteryModel", "Which battery?", "setup"));
     list.push(step("batteryCount", "How many batteries?", "setup"));
-    if (state.batteryId === "pw3bat") list.push(step("batteryOutput", "Which Powerwall output?", "setup"));
+    if (state.batteryId === "pw3bat" || state.batteryId === "pw3ac") {
+      list.push(step("batteryOutput", "Which Powerwall output?", "setup"));
+    }
   }
   list.push(
     step("territory", "Where is the project?", "setup"),
     step("edition", "Which code edition should we use?", "setup"),
   );
 
-  if (batteries) list.push(step("circuit", "What is on the feeder run?", "feeder"));
-  list.push(step("interconnect", "How does the feeder run land at the interconnection?", "feeder"));
-  if (state.interconnection === "load") list.push(step("panel", "What are the bus and main at the interconnection?", "feeder"));
+  const coupled = isEnphaseAcCoupled(state);
+  const end = coupled ? "the Gateway" : "the interconnection";
+  if (batteries && !coupled) list.push(step("circuit", "What is on the feeder run?", "feeder"));
+  if (coupled) {
+    list.push(step("gateway", "Where do the combiner and the Powerwall land?", "feeder"));
+  } else {
+    list.push(step("interconnect", "How does the feeder run land at the interconnection?", "feeder"));
+    if (state.interconnection === "load") list.push(step("panel", "What are the bus and main at the interconnection?", "feeder"));
+  }
   list.push(
     step("material", "Copper or aluminum on the feeder run?", "feeder"),
     step("terminal", "What are the terminals rated on the feeder run?", "feeder"),
     step("insulation", "What insulation is on the feeder run?", "feeder"),
-    step("conduit", "What conduit is the feeder run in?", "feeder"),
+    step("conduit", coupled ? "What conduit is the feeder run in, from the combiner to the Gateway?" : "What conduit is the feeder run in?", "feeder"),
     step("ambient", "What is the outdoor design temperature?", "feeder"),
     step("roofMain", "Is the feeder run on the roof?", "feeder"),
     step("neutral", "Is a neutral pulled in the feeder run?", "feeder"),
   );
   if (batteries) {
-    list.push(step("shareMain", "How many other circuits share the conduit from the combiner to the interconnection?", "feeder"));
+    list.push(step("shareMain", `How many other circuits share the conduit from the combiner to ${end}?`, "feeder"));
   }
   list.push(
-    step("length", "How long is the feeder run?", "feeder"),
+    step("length", coupled ? "How long is the feeder run, from the combiner to the Gateway?" : "How long is the feeder run?", "feeder"),
   );
 
   if (enphaseMicro) list.push(step("branches", "How are the roof-run branch circuits grouped?", "branch"));
@@ -131,7 +147,7 @@ export function neighborStep(state, stepId, delta) {
 
 const CANONICAL = [
   "system", "inverter", "output", "count", "battery", "batteryModel", "batteryCount", "batteryOutput",
-  "territory", "edition", "circuit", "interconnect", "panel", "material", "terminal", "insulation",
+  "territory", "edition", "circuit", "gateway", "interconnect", "panel", "material", "terminal", "insulation",
   "conduit", "ambient", "roofMain", "neutral", "shareMain", "length", "branches", "isc", "parallel",
   "roofBranch", "branchesInConduit", "stringsConduit", "shareBranch", "branchLength", "results",
 ];

@@ -16,7 +16,7 @@ import {
   citations,
   conductorById,
   fillPercent,
-} from "./data/nec.js?v=6";
+} from "./data/nec.js?v=7";
 
 const EPS = 1e-6;
 
@@ -387,11 +387,14 @@ export function buildConduitResult({
   phaseArea,
   egcArea = 0,
   egcPerCircuit = false,
+  extraWires = [],
 }) {
   const phaseCount = (hots + neutrals) * parallelCircuits;
   const egcCount = egcArea > 0 ? (egcPerCircuit ? parallelCircuits : 1) : 0;
-  const wireCount = phaseCount + egcCount;
-  const totalArea = phaseCount * phaseArea + egcCount * egcArea;
+  const extraCount = extraWires.reduce((sum, wire) => sum + wire.count, 0);
+  const extraArea = extraWires.reduce((sum, wire) => sum + wire.count * wire.area, 0);
+  const wireCount = phaseCount + egcCount + extraCount;
+  const totalArea = phaseCount * phaseArea + egcCount * egcArea + extraArea;
   const percent = fillPercent(wireCount);
   const types = {};
   for (const key of Object.keys(CONDUITS)) {

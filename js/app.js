@@ -1,9 +1,9 @@
-import { MODULE_NOTE, batteriesFor, inverterById, inverterRating, invertersFor } from "./data/devices.js?v=6";
-import { ROOFTOP_2014 } from "./data/nec.js?v=6";
-import { TERRITORIES, territoryById } from "./data/states.js?v=6";
-import { describeConductor, formatAmps, splitBranches } from "./engine.js?v=6";
-import { FEEDER_RESULT, ROOF_RESULT, fallbackStep, hasBatteries, normalizeWizard, showBatteryInConduit, wizardSteps } from "./flow.js?v=6";
-import { buildDesign, defaultState, headline } from "./job.js?v=6";
+import { MODULE_NOTE, batteriesFor, inverterById, inverterRating, invertersFor } from "./data/devices.js?v=7";
+import { ROOFTOP_2014 } from "./data/nec.js?v=7";
+import { TERRITORIES, territoryById } from "./data/states.js?v=7";
+import { describeConductor, formatAmps, splitBranches } from "./engine.js?v=7";
+import { FEEDER_RESULT, ROOF_RESULT, fallbackStep, hasBatteries, normalizeWizard, showBatteryInConduit, wizardSteps } from "./flow.js?v=7";
+import { buildDesign, defaultState, headline } from "./job.js?v=7";
 
 const state = defaultState();
 state.editionTouched = false;
@@ -178,19 +178,31 @@ function bodyFor(id) {
     const cards = batteriesFor(state.system, state.inverterId).map((bat) => choice(
       bat.id,
       bat.name,
-      bat.amps ? `${formatNameplate(bat.amps)} A continuous` : "No AC output",
+      bat.configurable ? "48 A default at 240 V. Other settings on the next screen." : bat.amps ? `${formatNameplate(bat.amps)} A continuous` : "No AC output",
       state.batteryId === bat.id,
       `${bat.doc}`,
     )).join("");
     return { help: "Only models with a current in the attached data sheets are listed.", html: `<div class="choices">${cards}</div>` };
   }
   if (id === "batteryCount") {
-    return { help: "Each battery adds its own continuous current, except an Expansion.", html: stepper("batteryCount", state.batteryCount || 1, "Number of batteries") };
+    const pw = state.batteryId === "pw3ac";
+    return {
+      help: pw
+        ? "How many Powerwall 3 units. Each unit is its own circuit to the Gateway. Expansion units add no AC current."
+        : "Each battery adds its own continuous current, except an Expansion.",
+      html: stepper("batteryCount", state.batteryCount || 1, pw ? "Number of Powerwall 3 units" : "Number of batteries"),
+    };
   }
   if (id === "batteryOutput") {
     const pw = inverterById("pw3");
     const cards = pw.outputs.map((output) => choice(output.id, output.label, `${formatAmps(output.amps)} A`, state.batteryOutputId === output.id)).join("");
-    return { help: "This is the AC output of a Powerwall used as a battery next to a Solar Inverter.", html: `<div class="choices">${cards}</div>` };
+    const coupled = state.batteryId === "pw3ac";
+    return {
+      help: coupled
+        ? "48 A is the datasheet maximum continuous current at 240 V. The other settings are in the System Design Guide. Off-grid 64 A is flagged."
+        : "This is the AC output of a Powerwall used as a battery next to a Tesla Solar Inverter.",
+      html: `<div class="choices">${cards}</div>`,
+    };
   }
   if (id === "territory") {
     const cards = TERRITORIES.map((t) => choice(
@@ -205,6 +217,12 @@ function bodyFor(id) {
     const cards = [2014, 2017, 2020, 2023, 2026].map((year) => choice(String(year), `${year} NEC`, year === territoryById(state.stateId)?.edition ? "Suggested for this place" : "", state.edition === year)).join("");
     const note = territoryById(state.stateId)?.note || "";
     return { help: note, html: `<div class="choices">${cards}</div>` };
+  }
+  if (id === "gateway") {
+    return {
+      help: "Venture Home standard. Gateway 3 is the whole-home service equipment between the meter and the main panel. The combiner and each Powerwall land in the Gateway. A line-side tap on the Gateway is not used. The 120% rule at the main panel does not size these runs.",
+      html: `<div class="choices">${choice("gateway", "Tesla Gateway 3", "Between the meter and the main panel. Combiner and Powerwall both land here.", true)}</div>`,
+    };
   }
   if (id === "circuit") {
     return {
@@ -296,7 +314,9 @@ function bodyFor(id) {
     const which = id === "shareMain" ? "main" : "branch";
     const askBattery = showBatteryInConduit(state, id);
     const place = id === "shareMain"
-      ? "the conduit from the combiner to the interconnection"
+      ? (state.interconnection === "gateway"
+        ? "the conduit from the combiner to the Gateway"
+        : "the conduit from the combiner to the interconnection")
       : "the conduit from the roof down to the combiner/inverter";
     return {
       help: askBattery
@@ -380,14 +400,22 @@ function pvLimits(inv) {
 
 function breadcrumb(section) {
   if (section !== "feeder" && section !== "branch") return "";
-  const parts = [
-    ["Array", false],
-    ["Roof run", section === "branch"],
-    ["Combiner/Inverter", false],
-    ["Feeder run", section === "feeder"],
-    ["Disconnect", false],
-    ["Interconnection", false],
-  ];
+  const parts = state.interconnection === "gateway"
+    ? [
+      ["Array", false],
+      ["Roof run", section === "branch"],
+      ["Combiner", false],
+      ["Feeder run", section === "feeder"],
+      ["Gateway 3", false],
+    ]
+    : [
+      ["Array", false],
+      ["Roof run", section === "branch"],
+      ["Combiner/Inverter", false],
+      ["Feeder run", section === "feeder"],
+      ["Disconnect", false],
+      ["Interconnection", false],
+    ];
   return `<p class="crumb">${parts.map(([label, on]) => `<span class="${on ? "is-on" : ""}">${esc(label)}</span>`).join('<span class="crumb-arrow" aria-hidden="true">→</span>')}</p>`;
 }
 
@@ -427,26 +455,33 @@ function renderResults() {
   if (design.error) return `<div class="callout warn">${esc(design.error)}</div>`;
   const mainH = headline(design.main);
   const branchH = design.branch ? headline(design.branch) : null;
+  const feederTitle = design.acCoupled ? "Feeder run: combiner to Gateway" : FEEDER_RESULT;
+  const pwTitle = "Powerwall circuit: Powerwall 3 to Gateway";
+  const pwH = design.powerwall ? headline(design.powerwall) : null;
   return `
     <div class="actions no-print">
       <button type="button" id="copy">Copy summary</button>
       <button type="button" id="print" onclick="window.print()">Print</button>
     </div>
     ${design.warnings.map((w) => `<div class="callout warn"><strong>Check this.</strong>${esc(w)}</div>`).join("")}
+    ${design.acCoupled ? `<div class="callout info"><strong>AC-coupled to Gateway 3.</strong> Enphase PV is on the Gateway backup side, per Tesla third-party AC-coupling guidance. Confirm frequency-shift compatibility at design. ${esc(design.powerwall?.units || 1)} Powerwall 3 unit(s), each on its own circuit. Expansion units add no AC current. 48 A is the datasheet default. Any other output setting is from the System Design Guide. A line-side tap is not used, and the 120% rule at the main panel does not govern these runs.</div>` : ""}
     <div class="run-block">
-      <h2>${esc(FEEDER_RESULT)}</h2>
+      <h2>${esc(feederTitle)}</h2>
       ${tiles(mainH, design.main)}
     </div>
+    ${design.powerwall ? `<div class="run-block"><h2>${esc(pwTitle)}</h2>${tiles(pwH, design.powerwall)}<p class="hint">${design.powerwall.sharedConduit ? "This Powerwall circuit is in the same conduit as the combiner feeder, so both use that conduit's fill and current-carrying count." : "This Powerwall circuit is in its own conduit from the Powerwall to the Gateway."}</p></div>` : ""}
     <div class="run-block">
       <h2>${esc(ROOF_RESULT)}</h2>
       ${design.branch ? tiles(branchH, design.branch) : `<div class="callout warn">The string or branch was not sized. Enter a module Isc, or pick a microinverter that lists a branch limit.</div>`}
       ${design.branch?.companyMinimum ? `<div class="callout"><strong>Venture Home #10 copper minimum.</strong> Branch and string wires are never smaller than 10 AWG copper, even when a smaller wire would pass the code math. That is a company standard, not an NEC rule.${design.branch.kind === "branch" ? " Enphase branches use a 20 A 2-pole breaker, also a Venture Home standard." : ""}</div>` : ""}
     </div>
     <h3 class="section-title">Derating</h3>
-    ${story(design.main, FEEDER_RESULT)}
+    ${story(design.main, feederTitle)}
+    ${design.powerwall ? story(design.powerwall, pwTitle) : ""}
     ${design.branch ? story(design.branch, ROOF_RESULT) : ""}
     <h3 class="section-title">Checks</h3>
-    ${checks(design.main, FEEDER_RESULT)}
+    ${checks(design.main, feederTitle)}
+    ${design.powerwall ? checks(design.powerwall, pwTitle) : ""}
     ${design.branch ? checks(design.branch, ROOF_RESULT) : ""}
     ${extras(design)}
     <h3 class="section-title">Where the numbers come from</h3>
@@ -574,8 +609,12 @@ function summaryText(design) {
   const branch = design.branch ? headline(design.branch) : null;
   const lines = [
     "Venture Home wire sizing",
-    `${FEEDER_RESULT}: ${main.wire}, ${main.ocpd} OCPD, ${emtTrade(design.main)}`,
+    `${design.acCoupled ? "Feeder run: combiner to Gateway" : FEEDER_RESULT}: ${main.wire}, ${main.ocpd} OCPD, ${emtTrade(design.main)}`,
   ];
+  if (design.powerwall) {
+    const pw = headline(design.powerwall);
+    lines.push(`Powerwall circuit: Powerwall 3 to Gateway: ${pw.wire}, ${pw.ocpd} OCPD, ${emtTrade(design.powerwall)}`);
+  }
   if (branch) lines.push(`${ROOF_RESULT}: ${branch.wire}, ${branch.ocpd} OCPD, ${emtTrade(design.branch)}`);
   lines.push(`Current ${formatAmps(design.main.imax)} A × 1.25 = ${formatAmps(design.main.required)} A.`);
   lines.push(`Ambient ${formatAmps(design.main.ambientC)}°C, rooftop adder ${design.main.roof.adder}°C, factor ${design.main.ambient.factor}, ${design.main.ccc.count} current-carrying conductors at ${Math.round(design.main.ccc.factor * 100)}%.`);
@@ -652,6 +691,7 @@ function pick(id) {
     } else if (!state.batteryCount) state.batteryCount = 1;
   } else if (step === "batteryModel") {
     state.batteryId = id;
+    if (id === "pw3ac" || id === "pw3bat") state.batteryOutputId = state.batteryOutputId || "48";
   } else if (step === "batteryOutput") {
     state.batteryOutputId = id;
   } else if (step === "territory") {

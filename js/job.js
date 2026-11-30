@@ -1,16 +1,17 @@
 /**
  * Turn wizard answers into the two sized runs (main AC and string/branch).
  */
-import { batteryById, inverterById, inverterRating } from "./data/devices.js?v=6";
-import { territoryById } from "./data/states.js?v=6";
+import { batteryById, inverterById, inverterRating } from "./data/devices.js?v=7";
+import { territoryById } from "./data/states.js?v=7";
 import {
+  buildConduitResult,
   countCcc,
   describeConductor,
   loadSide120,
   sizeRun,
   splitBranches,
   supplySideNote,
-} from "./engine.js?v=6";
+} from "./engine.js?v=7";
 
 export function buildDesign(state) {
   const inverter = inverterById(state.inverterId);
@@ -85,10 +86,64 @@ export function buildDesign(state) {
   main.cccDetail = mainCcc;
   main.kind = "ac";
 
+  const acCoupled = inverter.family === "enphase" && battery?.acCoupled === true;
+  let powerwall = null;
+  if (acCoupled) {
+    const shared = state.batteryCircuitsMain > 0;
+    const pwCcc = shared ? mainCcc.total : 2;
+    powerwall = sizeRun({
+      imax: batteryRating.amps,
+      material: "cu",
+      terminalC: state.terminal,
+      ambientC: state.ambientC,
+      edition,
+      onRoof: false,
+      distanceIn: 0,
+      insulation: state.insulation,
+      ccc: pwCcc,
+      supplySide: false,
+      lengthFt: null,
+      voltage: 240,
+      hots: 2,
+      neutralsInRaceway: 0,
+      parallelCircuits: 1,
+    });
+    powerwall.label = "Powerwall 3 to Gateway";
+    powerwall.kind = "powerwall";
+    powerwall.sharedConduit = shared;
+    powerwall.units = state.batteryCount;
+    powerwall.cccDetail = {
+      total: pwCcc,
+      fromCircuits: 2,
+      fromBattery: 0,
+      fromOther: shared ? mainCcc.fromOther : 0,
+      fromNeutral: 0,
+      circuits: 1,
+      batteryCircuits: 0,
+      otherCircuits: shared ? state.otherCircuitsMain : 0,
+    };
+    if (shared && powerwall.chosen && main.chosen) {
+      main.conduit = buildSharedFeederConduit(state, main, powerwall);
+      powerwall.conduit = {
+        ...powerwall.conduit,
+        emt: { ...main.conduit.emt, label: "Same conduit as the feeder run", trade: main.conduit.emt.trade, ok: true },
+        shared: true,
+      };
+    }
+    const output = batteryRating.output;
+    if (output?.id !== "48" && output?.source) {
+      flags.push({ level: "warn", text: output.source });
+    }
+    flags.push({
+      level: "info",
+      text: "AC-coupled per Tesla third-party AC-coupling guidance. Enphase PV lands on the Gateway's backup side. Confirm frequency-shift compatibility at design.",
+    });
+  }
+
   const branch = buildBranch(state, inverter, rating, edition, warnings, flags);
 
   let loadSide = null;
-  if (state.interconnection === "load") {
+  if (state.interconnection === "load" && !acCoupled) {
     loadSide = loadSide120(state.bus, state.mainBreaker);
     loadSide.passes = main.ocpd <= loadSide.allowedBreaker + 1e-6;
   }
@@ -117,6 +172,8 @@ export function buildDesign(state) {
     rating,
     battery,
     batteryRating,
+    acCoupled,
+    powerwall,
     territory,
     edition,
     main,
@@ -249,6 +306,21 @@ function buildBranch(state, inverter, rating, edition, warnings, flags) {
     return run;
   }
   return null;
+}
+
+function buildSharedFeederConduit(state, main, powerwall) {
+  const pwWires = 2 * Math.max(1, state.batteryCircuitsMain);
+  return buildConduitResult({
+    hots: 2,
+    neutrals: state.neutral === "none" ? 0 : 1,
+    parallelCircuits: 1,
+    phaseArea: main.chosen.conductor.area,
+    egcArea: main.egc?.conductor?.area || 0,
+    extraWires: [
+      { count: pwWires, area: powerwall.chosen.conductor.area },
+      { count: 1, area: powerwall.egc?.conductor?.area || 0 },
+    ],
+  });
 }
 
 function batteryCurrent(battery, state) {
