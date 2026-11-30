@@ -39,7 +39,7 @@ One question per screen, with Back and Next. The progress bar names the section.
 3. **Roof run** (array down to the combiner or inverter). Enphase branch grouping, or Tesla module Isc and strings in parallel, then whether that run is on the roof, how many of those circuits share the conduit from the roof down, anything else in that conduit, and an optional length.
 4. **Results.**
 
-EMT is the default conduit. The results headline always shows the EMT size. PVC Schedule 40, PVC Schedule 80, RMC, and LFMC are optional.
+EMT is the default conduit. The results headline always shows the EMT size, and Venture Home does not recommend smaller than 1 in. EMT on any run. If Chapter 9 fill allows 1/2 or 3/4 in., the result is still 1 in., with a note that fill would have allowed the smaller size. A larger fill result is used as calculated. PVC Schedule 40, PVC Schedule 80, RMC, and LFMC are optional.
 
 ## Results
 

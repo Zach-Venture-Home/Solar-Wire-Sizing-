@@ -1,9 +1,9 @@
-import { MODULE_NOTE, batteriesFor, inverterById, inverterRating, invertersFor } from "./data/devices.js?v=7";
-import { ROOFTOP_2014 } from "./data/nec.js?v=7";
-import { TERRITORIES, territoryById } from "./data/states.js?v=7";
-import { describeConductor, formatAmps, splitBranches } from "./engine.js?v=7";
-import { FEEDER_RESULT, ROOF_RESULT, fallbackStep, hasBatteries, normalizeWizard, showBatteryInConduit, wizardSteps } from "./flow.js?v=7";
-import { buildDesign, defaultState, headline } from "./job.js?v=7";
+import { MODULE_NOTE, batteriesFor, inverterById, inverterRating, invertersFor } from "./data/devices.js?v=8";
+import { ROOFTOP_2014 } from "./data/nec.js?v=8";
+import { TERRITORIES, territoryById } from "./data/states.js?v=8";
+import { describeConductor, formatAmps, splitBranches } from "./engine.js?v=8";
+import { FEEDER_RESULT, ROOF_RESULT, fallbackStep, hasBatteries, normalizeWizard, showBatteryInConduit, wizardSteps } from "./flow.js?v=8";
+import { buildDesign, defaultState, headline } from "./job.js?v=8";
 
 const state = defaultState();
 state.editionTouched = false;
@@ -494,13 +494,19 @@ function tiles(head, run) {
   return `<div class="trio">
     <article class="tile"><p class="kicker">Wire</p><p class="big">${esc(head.wire)}</p><p class="small">${esc(run.material === "al" ? "Aluminum" : "Copper")}</p></article>
     <article class="tile"><p class="kicker">OCPD</p><p class="big">${esc(head.ocpd)}</p><p class="small">${esc(ocpdNote)}</p></article>
-    <article class="tile"><p class="kicker">Conduit</p><p class="big">${esc(emtTrade(run))}</p><p class="small">EMT, Chapter 9 fill</p></article>
+    <article class="tile"><p class="kicker">Conduit</p><p class="big">${esc(emtTrade(run))}</p><p class="small">${esc(emtNote(run))}</p></article>
   </div>`;
 }
 
 function emtTrade(run) {
   if (!run?.conduit?.emt) return "—";
   return run.conduit.emt.ok ? `${run.conduit.emt.trade} in. EMT` : run.conduit.emt.label;
+}
+
+function emtNote(run) {
+  const emt = run?.conduit?.emt;
+  if (emt?.vhMinimum) return `VH minimum 1 in. EMT (fill calc would allow ${emt.fillTrade} in.)`;
+  return "EMT, Chapter 9 fill";
 }
 
 function story(run, title) {

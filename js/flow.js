@@ -2,7 +2,7 @@
  * Which wizard screens apply, in section order:
  * system setup, then the feeder, then branch circuits and strings, then results.
  */
-import { batteryById, inverterById } from "./data/devices.js?v=7";
+import { batteryById, inverterById } from "./data/devices.js?v=8";
 
 export const SECTION_LABELS = {
   setup: "System setup",

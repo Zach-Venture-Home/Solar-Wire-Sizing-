@@ -1,8 +1,8 @@
 /**
  * Turn wizard answers into the two sized runs (main AC and string/branch).
  */
-import { batteryById, inverterById, inverterRating } from "./data/devices.js?v=7";
-import { territoryById } from "./data/states.js?v=7";
+import { batteryById, inverterById, inverterRating } from "./data/devices.js?v=8";
+import { territoryById } from "./data/states.js?v=8";
 import {
   buildConduitResult,
   countCcc,
@@ -11,7 +11,7 @@ import {
   sizeRun,
   splitBranches,
   supplySideNote,
-} from "./engine.js?v=7";
+} from "./engine.js?v=8";
 
 export function buildDesign(state) {
   const inverter = inverterById(state.inverterId);

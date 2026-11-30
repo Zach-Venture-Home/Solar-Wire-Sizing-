@@ -197,6 +197,9 @@ describe("wizard steps follow the answers", () => {
     assert.equal(design.main.ccc.count, 4);
     assert.equal(design.powerwall.sharedConduit, true);
     assert.equal(design.powerwall.ocpd, 60);
+    assert.equal(design.powerwall.conduit.emt.trade, "1");
+    assert.equal(design.powerwall.conduit.emt.vhMinimum, true);
+    assert.equal(design.powerwall.conduit.emt.fillTrade, "3/4");
     assert.ok(design.flags.some((flag) => flag.text.includes("frequency-shift")));
   });
 });

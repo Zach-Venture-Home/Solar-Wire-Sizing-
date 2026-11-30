@@ -352,6 +352,20 @@ describe("supply side, load side, conduit, and protection", () => {
     });
     assert.ok(Math.abs(fill.totalArea - 0.3981) < 0.001);
     assert.equal(fill.emt.trade, "1-1/4");
+    assert.equal(fill.emt.vhMinimum, false);
+  });
+
+  it("does not recommend EMT smaller than 1 in. even when fill allows it", () => {
+    const fill = buildConduitResult({
+      hots: 2,
+      neutrals: 0,
+      parallelCircuits: 1,
+      phaseArea: 0.0211,
+      egcArea: 0.0211,
+    });
+    assert.equal(fill.emt.fillTrade, "1/2");
+    assert.equal(fill.emt.trade, "1");
+    assert.equal(fill.emt.vhMinimum, true);
   });
 });
 

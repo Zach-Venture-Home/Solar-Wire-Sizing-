@@ -16,7 +16,7 @@ import {
   citations,
   conductorById,
   fillPercent,
-} from "./data/nec.js?v=7";
+} from "./data/nec.js?v=8";
 
 const EPS = 1e-6;
 
@@ -400,6 +400,7 @@ export function buildConduitResult({
   for (const key of Object.keys(CONDUITS)) {
     types[key] = pickTradeSize(CONDUITS[key], totalArea, percent);
   }
+  types.emt = applyEmtMinimum(types.emt, CONDUITS.emt, percent);
   return {
     phaseCount,
     egcCount,
@@ -408,6 +409,26 @@ export function buildConduitResult({
     percent,
     emt: types.emt,
     types,
+  };
+}
+
+const EMT_TRADE_ORDER = ["1/2", "3/4", "1", "1-1/4", "1-1/2", "2", "2-1/2", "3", "3-1/2", "4"];
+
+/** Venture Home does not recommend EMT smaller than 1 in. Fill can still be smaller. */
+function applyEmtMinimum(picked, conduit, percent) {
+  if (!picked?.ok) return picked;
+  const pickedAt = EMT_TRADE_ORDER.indexOf(picked.trade);
+  const floorAt = EMT_TRADE_ORDER.indexOf("1");
+  if (pickedAt < 0 || floorAt < 0 || pickedAt >= floorAt) return { ...picked, vhMinimum: false };
+  const floor = conduit.sizes.find(([trade]) => trade === "1");
+  return {
+    trade: "1",
+    label: "1 in. EMT",
+    internal: floor[1],
+    allowable: roundA(floor[1] * percent, 4),
+    ok: true,
+    vhMinimum: true,
+    fillTrade: picked.trade,
   };
 }
 
