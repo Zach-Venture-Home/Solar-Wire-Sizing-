@@ -1,8 +1,8 @@
 /**
  * Turn wizard answers into the two sized runs (main AC and string/branch).
  */
-import { batteryById, inverterById, inverterRating } from "./data/devices.js?v=9";
-import { territoryById } from "./data/states.js?v=9";
+import { batteryById, inverterById, inverterRating } from "./data/devices.js?v=10";
+import { territoryById } from "./data/states.js?v=10";
 import {
   buildConduitResult,
   countCcc,
@@ -11,12 +11,14 @@ import {
   sizeRun,
   splitBranches,
   supplySideNote,
-} from "./engine.js?v=9";
+} from "./engine.js?v=10";
+import { recommend, recommendAc } from "./layout.js?v=10";
 
 export function buildDesign(state) {
   const inverter = inverterById(state.inverterId);
   const rating = inverterRating(inverter, state.voltage, state.outputId);
-  const battery = state.wantsBattery ? batteryById(state.batteryId) : null;
+  const pw3System = inverter?.id === "pw3";
+  const battery = pw3System || !state.wantsBattery ? null : batteryById(state.batteryId);
   const batteryRating = batteryCurrent(battery, state);
   const territory = territoryById(state.stateId);
   const edition = state.edition;
@@ -27,8 +29,12 @@ export function buildDesign(state) {
     return { error: "Choose an inverter first." };
   }
 
-  const inverterAmps = rating.amps * state.inverterCount;
+  const fit = recommend(state);
+  const inverterAmps = pw3System ? rating.amps : rating.amps * state.inverterCount;
   const batteryAmps = battery ? batteryRating.amps * state.batteryCount : 0;
+  if (fit && state.inverterCount < fit.minimum) {
+    warnings.push(`The count is ${state.inverterCount}, below the minimum of ${fit.minimum} that fits. ${fit.why}`);
+  }
 
   if (battery && battery.amps === 0) {
     flags.push({
@@ -48,13 +54,15 @@ export function buildDesign(state) {
 
   const acCoupled = inverter.family === "enphase" && battery?.acCoupled === true;
   const pwInFeeder = acCoupled && state.batteryCircuitsMain > 0;
-  const circuit = state.circuit;
+  const acShareCount = pw3System && state.acCouple === true ? Math.max(0, Number(state.acCircuitsInFeeder) || 0) : 0;
+  const circuit = pw3System ? "pv" : state.circuit;
   let mainImax = 0;
   let mainLabel = "Inverter output";
   if (circuit === "pv" || circuit === "combined") mainImax += inverterAmps;
   if (circuit === "battery" || circuit === "combined") mainImax += batteryAmps;
   if (circuit === "battery") mainLabel = "Battery output";
   if (circuit === "combined") mainLabel = "Combined inverter and battery output";
+  if (pw3System) mainLabel = "Powerwall 3 output";
   if (mainImax <= 0) {
     warnings.push("This run has no AC current to size. Check the circuit and the devices.");
   }
@@ -62,12 +70,13 @@ export function buildDesign(state) {
   const mainCcc = countCcc({
     circuits: 1,
     conductorsPerCircuit: 2,
-    batteryCircuits: circuit === "pv" ? state.batteryCircuitsMain : 0,
-    batteryConductorsPerCircuit: pwInFeeder ? 3 : 2,
+    batteryCircuits: pw3System ? acShareCount : (circuit === "pv" ? state.batteryCircuitsMain : 0),
+    batteryConductorsPerCircuit: pwInFeeder || acShareCount > 0 ? 3 : 2,
     otherCircuits: state.otherCircuitsMain,
     neutralCarries: true,
   });
 
+  const gatewayJob = acCoupled || pw3System;
   const main = sizeRun({
     imax: mainImax,
     material: state.material,
@@ -78,7 +87,7 @@ export function buildDesign(state) {
     distanceIn: state.mainRoofIn,
     insulation: state.insulation,
     ccc: mainCcc.total,
-    supplySide: state.interconnection === "supply",
+    supplySide: !gatewayJob && state.interconnection === "supply",
     lengthFt: state.lengthFt,
     voltage: rating.voltage || 240,
     hots: 2,
@@ -147,15 +156,39 @@ export function buildDesign(state) {
     });
   }
 
+  const ac = pw3System ? sizeAcCoupled(state, edition, acShareCount > 0 ? mainCcc : null, warnings, flags) : emptyAc();
+  if (ac.below) warnings.push(ac.below);
+  if (acShareCount > 0 && ac.feeder?.chosen && main.chosen) {
+    main.conduit = buildSharedAcConduit(state, main, ac.feeder);
+    ac.feeder.conduit = {
+      ...ac.feeder.conduit,
+      emt: { ...main.conduit.emt, label: "Same conduit as the Powerwall run", trade: main.conduit.emt.trade, ok: true },
+      shared: true,
+    };
+    ac.feeder.sharedConduit = true;
+    ac.feeder.cccDetail = mainCcc;
+  }
+
   const branch = buildBranch(state, inverter, rating, edition, warnings, flags);
 
   let loadSide = null;
-  if (state.interconnection === "load" && !acCoupled) {
+  if (state.interconnection === "load" && !gatewayJob) {
     loadSide = loadSide120(state.bus, state.mainBreaker);
     loadSide.passes = main.ocpd <= loadSide.allowedBreaker + 1e-6;
   }
 
-  const supply = state.interconnection === "supply" ? supplySideNote(edition) : null;
+  const supply = !gatewayJob && state.interconnection === "supply" ? supplySideNote(edition) : null;
+  if (pw3System) {
+    const kits = Math.max(0, Number(state.expansionCount) || 0);
+    flags.push({
+      level: "info",
+      text: `${state.inverterCount} Powerwall 3 unit(s), each ${rating.amps} A continuous. ${kits} expansion kit(s) add no AC current.`,
+    });
+    flags.push({
+      level: "info",
+      text: "Each Powerwall 3 lands in Gateway 3. A line-side tap is not used, and the 120% rule at the main panel does not govern.",
+    });
+  }
 
   if (main.ocpdBelowRequired) {
     warnings.push(
@@ -180,7 +213,16 @@ export function buildDesign(state) {
     battery,
     batteryRating,
     acCoupled,
+    pw3System,
+    expansionCount: Math.max(0, Number(state.expansionCount) || 0),
+    units: state.inverterCount,
+    fit,
     powerwall,
+    acFeeder: ac.feeder,
+    acRoof: ac.roof,
+    acFit: ac.fit,
+    acFamily: pw3System && state.acCouple === true ? state.acFamily : null,
+    acName: ac.name,
     territory,
     edition,
     main,
@@ -191,6 +233,101 @@ export function buildDesign(state) {
     flags,
     mainCcc,
   };
+}
+
+function emptyAc() {
+  return { feeder: null, roof: null, fit: null, name: "", below: "" };
+}
+
+function sizeAcCoupled(state, edition, sharedCcc, warnings, flags) {
+  if (state.acCouple !== true) return emptyAc();
+  const fit = recommendAc(state);
+  const below = fit && state.acCount < fit.minimum
+    ? `The AC-coupled count is ${state.acCount}, below the minimum of ${fit.minimum} that fits. ${fit.why}`
+    : "";
+  if (state.acFamily === "enphase") {
+    const acInverter = inverterById(state.acInverterId);
+    const acRating = inverterRating(acInverter, state.voltage, null);
+    if (!acInverter || !acRating) return { ...emptyAc(), fit, below };
+    const own = countCcc({ circuits: 1, conductorsPerCircuit: 2, neutralCarries: true });
+    const ccc = sharedCcc || own;
+    const feeder = sizeAcFeeder(acRating.amps * Math.max(1, state.acCount || 1), state, edition, ccc, acRating.voltage || 240);
+    feeder.label = "AC-coupled combiner to Gateway";
+    const roof = buildBranch({
+      ...state,
+      inverterCount: Math.max(1, state.acCount || 1),
+      microsPerBranch: null,
+      branchesInConduit: null,
+      batteryCircuitsBranch: 0,
+      otherCircuitsBranch: 0,
+    }, acInverter, acRating, edition, warnings, flags);
+    if (roof) roof.label = "AC-coupled branch circuit";
+    if (state.acFamily === "enphase") {
+      flags.push({
+        level: "info",
+        text: "AC-coupled per Tesla third-party AC-coupling guidance. The additional inverter lands on the Gateway backup side. Confirm frequency-shift compatibility at design.",
+      });
+    }
+    return { feeder, roof, fit, name: acInverter.name, below };
+  }
+  if (state.acFamily === "tsi") {
+    const acInverter = inverterById("tsi");
+    const acRating = inverterRating(acInverter, 240, state.acOutputId || "7.6");
+    const own = countCcc({ circuits: 1, conductorsPerCircuit: 2, neutralCarries: true });
+    const ccc = sharedCcc || own;
+    const feeder = sizeAcFeeder(acRating.amps * Math.max(1, state.acCount || 1), state, edition, ccc, 240);
+    feeder.label = "AC-coupled Solar Inverter to Gateway";
+    const roof = buildBranch({
+      ...state,
+      moduleIsc: state.acModuleIsc,
+      stringsParallel: 1,
+      stringsInConduit: Math.max(1, fit?.plan?.strings || state.acStringsInConduit || 1),
+      batteryCircuitsBranch: 0,
+      otherCircuitsBranch: 0,
+      stringVoltage: null,
+    }, acInverter, acRating, edition, warnings, flags);
+    if (roof) roof.label = "AC-coupled PV string";
+    return { feeder, roof, fit, name: acInverter.name, below };
+  }
+  return { ...emptyAc(), fit, below };
+}
+
+function sizeAcFeeder(imax, state, edition, ccc, voltage) {
+  const run = sizeRun({
+    imax,
+    material: state.material,
+    terminalC: state.terminal,
+    ambientC: state.ambientC,
+    edition,
+    onRoof: false,
+    distanceIn: 0,
+    insulation: state.insulation,
+    ccc: ccc.total,
+    supplySide: false,
+    lengthFt: state.lengthFt,
+    voltage,
+    hots: 2,
+    neutralsInRaceway: 1,
+    parallelCircuits: 1,
+  });
+  run.kind = "ac";
+  run.cccDetail = ccc;
+  return run;
+}
+
+function buildSharedAcConduit(state, main, acFeeder) {
+  const circuits = Math.max(1, Number(state.acCircuitsInFeeder) || 1);
+  return buildConduitResult({
+    hots: 2,
+    neutrals: 1,
+    parallelCircuits: 1,
+    phaseArea: main.chosen.conductor.area,
+    egcArea: main.egc?.conductor?.area || 0,
+    extraWires: [
+      { count: circuits * 3, area: acFeeder.chosen.conductor.area },
+      { count: 1, area: acFeeder.egc?.conductor?.area || 0 },
+    ],
+  });
 }
 
 function buildBranch(state, inverter, rating, edition, warnings, flags) {
@@ -370,6 +507,23 @@ export function defaultState() {
     inverterId: null,
     outputId: "48",
     inverterCount: 1,
+    panelCount: 10,
+    moduleWatts: null,
+    moduleVoc: null,
+    expansionCount: 0,
+    fitTouched: false,
+    stringsTouched: false,
+    acCouple: null,
+    acFamily: null,
+    acInverterId: null,
+    acOutputId: "7.6",
+    acPanelCount: 10,
+    acModuleWatts: null,
+    acModuleVoc: null,
+    acModuleIsc: null,
+    acCount: 1,
+    acFitTouched: false,
+    acCircuitsInFeeder: 0,
     microsPerBranch: null,
     branchesInConduit: null,
     moduleIsc: null,

@@ -2,7 +2,7 @@
  * Which wizard screens apply, in section order:
  * system setup, then the feeder, then branch circuits and strings, then results.
  */
-import { batteryById, inverterById } from "./data/devices.js?v=9";
+import { batteryById, inverterById } from "./data/devices.js?v=10";
 
 export const SECTION_LABELS = {
   setup: "System setup",
@@ -18,11 +18,20 @@ function step(id, title, section) {
   return { id, title, section, sectionLabel: SECTION_LABELS[section] };
 }
 
+export function isPw3System(state) {
+  return state.inverterId === "pw3";
+}
+
 export function isEnphaseAcCoupled(state) {
   return state.system === "enphase" && state.batteryId === "pw3ac" && hasBatteries(state);
 }
 
+export function landsInGateway(state) {
+  return isEnphaseAcCoupled(state) || isPw3System(state);
+}
+
 export function hasBatteries(state) {
+  if (isPw3System(state)) return false;
   return state.wantsBattery === true && Number(state.batteryCount) > 0;
 }
 
@@ -37,9 +46,26 @@ export function hasAcBattery(state) {
 
 /**
  * No batteries means the main run is the inverter output, and no battery
- * circuits are counted in a conduit.
+ * circuits are counted in a conduit. Powerwall 3 as the inverter lands in
+ * Gateway 3 and does not ask the battery question again.
  */
 export function normalizeWizard(state) {
+  if (isPw3System(state)) {
+    state.wantsBattery = false;
+    state.batteryId = null;
+    state.batteryCount = 0;
+    state.batteryCircuitsMain = 0;
+    state.batteryCircuitsBranch = 0;
+    state.circuit = "pv";
+    state.interconnection = "gateway";
+    if (state.acCouple !== true) {
+      state.acFamily = null;
+      state.acInverterId = null;
+      state.acCount = 0;
+      state.acCircuitsInFeeder = 0;
+    }
+    return state;
+  }
   if (!hasBatteries(state)) {
     state.circuit = "pv";
     state.batteryCircuitsMain = 0;
@@ -66,22 +92,48 @@ export function wizardSteps(state) {
   const batteries = hasBatteries(state);
   const enphaseMicro = inv?.family === "enphase" && inv?.role === "micro";
   const tesla = inv?.family === "tesla";
+  const pw3 = isPw3System(state);
+  const tsi = inv?.id === "tsi";
   const list = [
     step("system", "What system is this?", "setup"),
     step("inverter", "Which inverter?", "setup"),
   ];
-  if (inv?.outputs) list.push(step("output", "Which output setting?", "setup"));
-  list.push(step(
-    "count",
-    inv?.role === "micro" ? "How many microinverters?" : "How many of these inverters?",
-    "setup",
-  ));
-  list.push(step("battery", "Are you adding batteries?", "setup"));
-  if (batteries) {
-    list.push(step("batteryModel", "Which battery?", "setup"));
-    list.push(step("batteryCount", "How many batteries?", "setup"));
-    if (state.batteryId === "pw3bat" || state.batteryId === "pw3ac") {
-      list.push(step("batteryOutput", "Which Powerwall output?", "setup"));
+  if (enphaseMicro || tsi || pw3) {
+    list.push(step("panels", "How many panels?", "setup"));
+  }
+  if (tsi) list.push(step("output", "Which output setting?", "setup"));
+  if (enphaseMicro || tsi || pw3) {
+    const fitTitle = pw3
+      ? "How many Powerwall 3 units?"
+      : enphaseMicro
+        ? "Microinverters for these panels"
+        : "Inverters for these panels";
+    list.push(step("fit", fitTitle, "setup"));
+  }
+  if (pw3) {
+    list.push(step("output", "Which Powerwall output?", "setup"));
+    list.push(step("acCouple", "Are you AC-coupling any additional inverters to the Powerwall 3?", "setup"));
+    if (state.acCouple === true) {
+      list.push(step("acType", "Which inverter is AC-coupled?", "setup"));
+      if (state.acFamily === "enphase") list.push(step("acModel", "Which Enphase microinverter?", "setup"));
+      if (state.acFamily === "tsi") list.push(step("acOutput", "Which Solar Inverter output?", "setup"));
+      if (state.acFamily === "enphase" || state.acFamily === "tsi") {
+        list.push(step("acPanels", "How many panels on the AC-coupled inverter?", "setup"));
+        list.push(step(
+          "acFit",
+          state.acFamily === "enphase" ? "Microinverters for the AC-coupled panels" : "Solar Inverters for the AC-coupled panels",
+          "setup",
+        ));
+      }
+    }
+  } else {
+    list.push(step("battery", "Are you adding batteries?", "setup"));
+    if (batteries) {
+      list.push(step("batteryModel", "Which battery?", "setup"));
+      list.push(step("batteryCount", "How many batteries?", "setup"));
+      if (state.batteryId === "pw3bat" || state.batteryId === "pw3ac") {
+        list.push(step("batteryOutput", "Which Powerwall output?", "setup"));
+      }
     }
   }
   list.push(
@@ -90,44 +142,61 @@ export function wizardSteps(state) {
   );
 
   const coupled = isEnphaseAcCoupled(state);
-  const end = coupled ? "the Gateway" : "the interconnection";
+  const gateway = landsInGateway(state);
+  const roofTo = pw3 ? "the Powerwall" : enphaseMicro ? "the combiner" : "the combiner/inverter";
   if (batteries && !coupled) list.push(step("circuit", "What is on the feeder run?", "feeder"));
-  if (coupled) {
-    list.push(step("gateway", "Where do the combiner and the Powerwall land?", "feeder"));
+  if (gateway) {
+    const gatewayTitle = pw3
+      ? (state.acCouple === true
+        ? "Where do the Powerwall and the AC-coupled inverter land?"
+        : "Where does the Powerwall land?")
+      : "Where do the combiner and the Powerwall land?";
+    list.push(step("gateway", gatewayTitle, "feeder"));
   } else {
     list.push(step("interconnect", "How does the feeder run land at the interconnection?", "feeder"));
     if (state.interconnection === "load") list.push(step("panel", "What are the bus and main at the interconnection?", "feeder"));
   }
   list.push(
-    step("material", "Copper or aluminum on the feeder run?", "feeder"),
-    step("terminal", "What are the terminals rated on the feeder run?", "feeder"),
-    step("insulation", "What insulation is on the feeder run?", "feeder"),
-    step("conduit", coupled ? "What conduit is the feeder run in, from the combiner to the Gateway?" : "What conduit is the feeder run in?", "feeder"),
+    step("material", pw3 ? "Copper or aluminum on the Powerwall-to-Gateway run?" : "Copper or aluminum on the feeder run?", "feeder"),
+    step("terminal", pw3 ? "What are the terminals rated on the Powerwall-to-Gateway run?" : "What are the terminals rated on the feeder run?", "feeder"),
+    step("insulation", pw3 ? "What insulation is on the Powerwall-to-Gateway run?" : "What insulation is on the feeder run?", "feeder"),
+    step("conduit", pw3
+      ? "What conduit is the Powerwall-to-Gateway run in?"
+      : coupled
+        ? "What conduit is the feeder run in, from the combiner to the Gateway?"
+        : "What conduit is the feeder run in?", "feeder"),
     step("ambient", "What is the outdoor design temperature?", "feeder"),
-    step("roofMain", "Is the feeder run on the roof?", "feeder"),
+    step("roofMain", pw3 ? "Is the Powerwall-to-Gateway run on the roof?" : "Is the feeder run on the roof?", "feeder"),
   );
   if (batteries) {
+    const end = gateway ? "the Gateway" : "the interconnection";
     list.push(step("shareMain", `How many other circuits share the conduit from the combiner to ${end}?`, "feeder"));
   }
   list.push(
-    step("length", coupled ? "How long is the feeder run, from the combiner to the Gateway?" : "How long is the feeder run?", "feeder"),
+    step("length", pw3
+      ? "How long is the Powerwall-to-Gateway run?"
+      : coupled
+        ? "How long is the feeder run, from the combiner to the Gateway?"
+        : "How long is the feeder run?", "feeder"),
   );
 
   if (enphaseMicro) list.push(step("branches", "How are the roof-run branch circuits grouped?", "branch"));
-  if (tesla) {
+  if (tesla && !(Number(state.moduleIsc) > 0)) {
     list.push(step("isc", "What is the module Isc on the roof run?", "branch"));
-    list.push(step("parallel", "How many strings are paralleled on the roof run?", "branch"));
   }
-  list.push(step("roofBranch", "Is the roof run on the roof?", "branch"));
+  if (tesla) {
+    list.push(step("parallel", pw3 ? "How many Powerwall strings are paralleled?" : "How many strings are paralleled on the roof run?", "branch"));
+  }
+  list.push(step("roofBranch", pw3 ? "Is the Powerwall roof run on the roof?" : "Is the roof run on the roof?", "branch"));
   if (enphaseMicro) {
     list.push(step("branchesInConduit", "How many branch circuits share the conduit from the roof down to the combiner?", "branch"));
   }
   if (tesla) {
-    list.push(step("stringsConduit", "How many strings share the conduit from the roof down to the combiner/inverter?", "branch"));
+    list.push(step("stringsConduit", `How many strings share the conduit from the roof down to ${roofTo}?`, "branch"));
   }
   list.push(
-    step("shareBranch", "How many other circuits share the conduit from the roof down to the combiner/inverter?", "branch"),
-    step("branchLength", "How long is the roof run?", "branch"),
+    step("shareBranch", `How many other circuits share the conduit from the roof down to ${roofTo}?`, "branch"),
+    step("branchLength", pw3 ? "How long is the roof run to the Powerwall?" : "How long is the roof run?", "branch"),
     step("results", "Results", "results"),
   );
   return list;
@@ -145,7 +214,8 @@ export function neighborStep(state, stepId, delta) {
 }
 
 const CANONICAL = [
-  "system", "inverter", "output", "count", "battery", "batteryModel", "batteryCount", "batteryOutput",
+  "system", "inverter", "panels", "output", "fit", "acCouple", "acType", "acModel", "acOutput", "acPanels", "acFit",
+  "battery", "batteryModel", "batteryCount", "batteryOutput",
   "territory", "edition", "circuit", "gateway", "interconnect", "panel", "material", "terminal", "insulation",
   "conduit", "ambient", "roofMain", "shareMain", "length", "branches", "isc", "parallel",
   "roofBranch", "branchesInConduit", "stringsConduit", "shareBranch", "branchLength", "results",

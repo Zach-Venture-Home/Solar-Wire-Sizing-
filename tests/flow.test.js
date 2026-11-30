@@ -2,6 +2,7 @@ import assert from "node:assert/strict";
 import { describe, it } from "node:test";
 import { fallbackStep, neighborStep, normalizeWizard, stepIds, wizardSteps } from "../js/flow.js";
 import { buildDesign, defaultState } from "../js/job.js";
+import { belowMinimum, enphaseFit, pw3Fit, recommend, tsiFit } from "../js/layout.js";
 
 function enphase(extra = {}) {
   return {
@@ -70,11 +71,16 @@ describe("wizard steps follow the answers", () => {
       wantsBattery: true,
       batteryCount: 1,
       batteryId: "pw3exp",
+      acCouple: false,
     });
     const expansionIds = stepIds(expansion);
-    assert.equal(expansionIds.includes("output"), true);
+    assert.equal(expansionIds.includes("count"), false);
+    assert.equal(expansionIds.includes("battery"), false);
     assert.equal(expansionIds.includes("batteryOutput"), false);
-    assert.equal(expansionIds.includes("circuit"), true);
+    assert.equal(expansionIds.includes("circuit"), false);
+    assert.equal(expansionIds.includes("output"), true);
+    assert.equal(expansionIds.includes("acCouple"), true);
+    assert.equal(expansionIds.includes("acModel"), false);
   });
 
   it("asks for the panel bus only on a load-side connection", () => {
@@ -132,7 +138,6 @@ describe("wizard steps follow the answers", () => {
     const paths = [
       enphase({ wantsBattery: false, batteryCount: 0 }),
       enphase({ system: "tesla", inverterId: "tsi", outputId: "7.6", wantsBattery: false, batteryCount: 0 }),
-      enphase({ system: "tesla", inverterId: "pw3", outputId: "48", wantsBattery: false, batteryCount: 0 }),
     ];
     for (const state of paths) {
       const steps = wizardSteps(state);
@@ -208,5 +213,179 @@ describe("wizard steps follow the answers", () => {
     assert.equal(alone.powerwall.sharedConduit, false);
     assert.equal(design.branch.cccDetail.total, 2);
     assert.equal(design.branch.cccDetail.fromNeutral, 0);
+  });
+
+  it("asks for panels immediately after the inverter and derives the count", () => {
+    const micro = enphase({ wantsBattery: false });
+    const microIds = stepIds(micro);
+    assert.equal(microIds[microIds.indexOf("inverter") + 1], "panels");
+    assert.equal(microIds[microIds.indexOf("panels") + 1], "fit");
+    assert.equal(microIds.includes("count"), false);
+
+    const solar = enphase({ system: "tesla", inverterId: "tsi", outputId: "7.6", wantsBattery: false });
+    const solarIds = stepIds(solar);
+    assert.equal(solarIds[solarIds.indexOf("inverter") + 1], "panels");
+    assert.equal(solarIds[solarIds.indexOf("panels") + 1], "output");
+    assert.equal(solarIds[solarIds.indexOf("output") + 1], "fit");
+    assert.equal(solarIds.includes("count"), false);
+    assert.equal(solarIds.includes("battery"), true);
+  });
+
+  it("sizes Powerwall 3 from the panel count and skips a second battery question", () => {
+    const alone = enphase({
+      system: "tesla",
+      inverterId: "pw3",
+      outputId: "48",
+      panelCount: 24,
+      moduleWatts: 400,
+      moduleVoc: 40,
+      moduleIsc: 13,
+      inverterCount: 1,
+      expansionCount: 2,
+      acCouple: false,
+      wantsBattery: true,
+      interconnection: "supply",
+      edition: 2023,
+      ambientC: 30,
+      branchOnRoof: false,
+    });
+    normalizeWizard(alone);
+    const ids = stepIds(alone);
+    assert.equal(ids[ids.indexOf("inverter") + 1], "panels");
+    assert.equal(ids[ids.indexOf("panels") + 1], "fit");
+    assert.ok(ids.indexOf("fit") < ids.indexOf("output"));
+    assert.equal(ids.includes("count"), false);
+    assert.equal(ids.includes("battery"), false);
+    assert.equal(ids.includes("circuit"), false);
+    assert.equal(ids.includes("isc"), false);
+    assert.equal(ids.includes("acModel"), false);
+    assert.equal(ids.includes("gateway"), true);
+    assert.equal(ids.includes("shareMain"), false);
+    assert.equal(alone.interconnection, "gateway");
+    assert.equal(alone.wantsBattery, false);
+    assert.ok(wizardSteps(alone).every((item) => !/this conduit|main conduit/i.test(item.title)));
+    const design = buildDesign(alone);
+    assert.equal(design.pw3System, true);
+    assert.equal(design.main.imax, 48);
+    assert.equal(design.expansionCount, 2);
+    assert.equal(design.loadSide, null);
+    assert.equal(design.supply, null);
+    assert.equal(design.acFeeder, null);
+    assert.equal(design.main.cccDetail.total, 3);
+    assert.equal(design.main.cccDetail.fromNeutral, 1);
+    assert.equal(design.branch.isc, 13);
+    assert.equal(design.branch.cccDetail.fromNeutral, 0);
+    assert.ok(design.flags.some((flag) => flag.text.includes("2 expansion")));
+    assert.equal(design.fit.minimum, 1);
+  });
+
+  it("asks for the AC-coupled inverter only after Yes, and sizes that run", () => {
+    const state = enphase({
+      system: "tesla",
+      inverterId: "pw3",
+      outputId: "48",
+      panelCount: 10,
+      moduleWatts: 400,
+      moduleVoc: 40,
+      moduleIsc: 13,
+      inverterCount: 1,
+      expansionCount: 0,
+      acCouple: true,
+      acFamily: "enphase",
+      acInverterId: "iq8hc",
+      acPanelCount: 24,
+      acCount: 24,
+      voltage: 240,
+      edition: 2023,
+      ambientC: 30,
+      branchOnRoof: false,
+      acCircuitsInFeeder: 0,
+    });
+    normalizeWizard(state);
+    const ids = stepIds(state);
+    assert.ok(ids.indexOf("acCouple") < ids.indexOf("acType"));
+    assert.ok(ids.indexOf("acType") < ids.indexOf("acModel"));
+    assert.ok(ids.indexOf("acModel") < ids.indexOf("acPanels"));
+    assert.ok(ids.indexOf("acPanels") < ids.indexOf("acFit"));
+    assert.equal(ids.includes("battery"), false);
+    assert.equal(ids.includes("interconnect"), false);
+    const no = stepIds({ ...state, acCouple: false });
+    assert.equal(no.includes("acModel"), false);
+    assert.equal(no.includes("acPanels"), false);
+    const design = buildDesign(state);
+    assert.equal(design.main.imax, 48);
+    assert.equal(design.acFeeder.imax, 38.4);
+    assert.equal(design.acRoof.layout.branches, 3);
+    assert.equal(design.acRoof.ocpd, 20);
+    assert.equal(design.expansionCount, 0);
+    assert.ok(design.flags.some((flag) => flag.text.includes("frequency-shift")));
+    assert.ok(design.acFit.why.includes("24 ÷ max 10 per branch = 3 branches"));
+  });
+
+  it("warns when an override is below the data-sheet minimum", () => {
+    const fit = enphaseFit(24, 10);
+    assert.equal(fit.minimum, 24);
+    assert.equal(fit.branches, 3);
+    assert.ok(fit.why.includes("24 ÷ max 10 per branch = 3 branches"));
+    assert.equal(belowMinimum(20, fit.minimum), true);
+    const state = enphase({
+      panelCount: 24,
+      moduleWatts: 430,
+      inverterCount: 20,
+      wantsBattery: false,
+      edition: 2023,
+      ambientC: 30,
+      branchOnRoof: false,
+    });
+    const design = buildDesign(state);
+    assert.ok(design.warnings.some((warning) => warning.includes("below the minimum of 24")));
+  });
+
+  it("uses DC input, MPPT current, and the voltage window for Tesla and Powerwall minimums", () => {
+    const solar = tsiFit({
+      panelCount: 40,
+      watts: 500,
+      voc: 40,
+      isc: 13,
+      acWatts: 7600,
+      pv: { mppts: 4, connectors: "1-2-1-2", isc: 17, iscJumper: 34, vmppt: [60, 480], dcAc: 1.7 },
+    });
+    assert.equal(solar.minimum, 2);
+    assert.ok(solar.why.includes("1.7"));
+
+    const byStrings = tsiFit({
+      panelCount: 30,
+      watts: 200,
+      voc: 40,
+      isc: 20,
+      acWatts: 7600,
+      pv: { mppts: 4, connectors: "1-2-1-2", isc: 17, iscJumper: 34, vmppt: [60, 480], dcAc: 1.7 },
+    });
+    assert.equal(byStrings.unitsStrings, 2);
+    assert.equal(byStrings.minimum, 2);
+    assert.ok(byStrings.why.includes("÷ 2 MPPT inputs"));
+
+    const wall = pw3Fit({
+      panelCount: 60,
+      watts: 400,
+      voc: 40,
+      isc: 13,
+      pv: { mppts: 6, isc: 15, iscJumper: 30, vmppt: [150, 480], stcKw: 20 },
+    });
+    assert.equal(wall.minimum, 2);
+    assert.equal(wall.expansions, 0);
+    assert.ok(wall.why.includes("20 kW"));
+
+    const state = enphase({
+      system: "tesla",
+      inverterId: "tsi",
+      outputId: "7.6",
+      panelCount: 40,
+      moduleWatts: 500,
+      moduleVoc: 40,
+      moduleIsc: 13,
+      voltage: 240,
+    });
+    assert.equal(recommend(state).minimum, 2);
   });
 });

@@ -1,9 +1,10 @@
-import { MODULE_NOTE, batteriesFor, inverterById, inverterRating, invertersFor } from "./data/devices.js?v=9";
-import { ROOFTOP_2014 } from "./data/nec.js?v=9";
-import { TERRITORIES, territoryById } from "./data/states.js?v=9";
-import { describeConductor, formatAmps, splitBranches } from "./engine.js?v=9";
-import { FEEDER_RESULT, ROOF_RESULT, fallbackStep, hasBatteries, normalizeWizard, showBatteryInConduit, wizardSteps } from "./flow.js?v=9";
-import { buildDesign, defaultState, headline } from "./job.js?v=9";
+import { MODULE_NOTE, batteriesFor, inverterById, inverterRating, invertersFor } from "./data/devices.js?v=10";
+import { ROOFTOP_2014 } from "./data/nec.js?v=10";
+import { TERRITORIES, territoryById } from "./data/states.js?v=10";
+import { describeConductor, formatAmps, splitBranches } from "./engine.js?v=10";
+import { FEEDER_RESULT, ROOF_RESULT, fallbackStep, hasBatteries, isPw3System, normalizeWizard, showBatteryInConduit, wizardSteps } from "./flow.js?v=10";
+import { buildDesign, defaultState, headline } from "./job.js?v=10";
+import { belowMinimum, defaultModule, recommend, recommendAc } from "./layout.js?v=10";
 
 const state = defaultState();
 state.editionTouched = false;
@@ -42,6 +43,14 @@ function valid(id) {
     case "system": return !!state.system;
     case "inverter": return !!inv && inv.family === state.system;
     case "output": return !!state.outputId;
+    case "panels": return panelsOk(false);
+    case "fit": return state.inverterCount >= 1;
+    case "acCouple": return state.acCouple === true || state.acCouple === false;
+    case "acType": return state.acFamily === "enphase" || state.acFamily === "tsi";
+    case "acModel": return !!state.acInverterId;
+    case "acOutput": return !!state.acOutputId;
+    case "acPanels": return panelsOk(true);
+    case "acFit": return state.acCount >= 1;
     case "count": return state.inverterCount >= 1;
     case "branches": return (state.microsPerBranch || 1) >= 1;
     case "isc": return Number(state.moduleIsc) > 0;
@@ -63,6 +72,37 @@ function valid(id) {
   }
 }
 
+function panelsOk(ac) {
+  const count = ac ? state.acPanelCount : state.panelCount;
+  const watts = ac ? state.acModuleWatts : state.moduleWatts;
+  const model = ac
+    ? (state.acFamily === "tsi" ? inverterById("tsi") : inverterById(state.acInverterId))
+    : inverterById(state.inverterId);
+  if (!(count >= 1) || !(Number(watts) > 0)) return false;
+  if (model?.pv) {
+    const voc = ac ? state.acModuleVoc : state.moduleVoc;
+    const isc = ac ? state.acModuleIsc : state.moduleIsc;
+    if (!(Number(voc) > 0) || !(Number(isc) > 0)) return false;
+  }
+  return true;
+}
+
+function seedModule(model, ac) {
+  const seeded = defaultModule(model);
+  if (ac) {
+    state.acModuleWatts = seeded.watts;
+    state.acModuleVoc = seeded.voc;
+    state.acModuleIsc = seeded.isc;
+    state.acFitTouched = false;
+    return;
+  }
+  state.moduleWatts = seeded.watts;
+  state.moduleVoc = seeded.voc;
+  state.moduleIsc = seeded.needsString ? seeded.isc : null;
+  state.fitTouched = false;
+  state.stringsTouched = false;
+}
+
 function choice(id, title, sub, selected, meta = "") {
   return `<button type="button" class="choice${selected ? " is-selected" : ""}" data-pick="${esc(id)}">
     <span class="choice-title">${esc(title)}</span>
@@ -80,6 +120,67 @@ function stepper(name, value, label) {
       <button type="button" data-delta="${esc(name)}" data-dir="1" aria-label="Increase">+</button>
     </div>
   </div>`;
+}
+
+function panelBody(ac) {
+  const model = ac
+    ? (state.acFamily === "tsi" ? inverterById("tsi") : inverterById(state.acInverterId))
+    : inverterById(state.inverterId);
+  const needs = Boolean(model?.pv);
+  const countName = ac ? "acPanelCount" : "panelCount";
+  const wattsName = ac ? "acModuleWatts" : "moduleWatts";
+  const vocName = ac ? "acModuleVoc" : "moduleVoc";
+  const iscName = ac ? "acModuleIsc" : "moduleIsc";
+  const watts = ac ? state.acModuleWatts : state.moduleWatts;
+  const voc = ac ? state.acModuleVoc : state.moduleVoc;
+  const isc = ac ? state.acModuleIsc : state.moduleIsc;
+  const count = ac ? state.acPanelCount : state.panelCount;
+  const range = model?.module?.watts;
+  const hint = range
+    ? `${model.name} is commonly paired with ${range[0]}–${range[1]} W modules. ${watts} W is the middle of that range. Edit it to match the module.`
+    : "400 W, 40 V Voc, and 13 A Isc are starting values for a typical module. Edit them to match the module data sheet.";
+  return {
+    help: needs
+      ? "Panel count, wattage, Voc, and Isc set the minimum number of units. Voc and Isc are used for the string check."
+      : "One microinverter per panel. Wattage is the module nameplate. It does not change how many micros are needed.",
+    html: `${stepper(countName, count || 1, "Number of panels")}
+      <div class="field"><label for="${wattsName}">Module wattage (W)</label><input id="${wattsName}" inputmode="decimal" value="${esc(watts ?? "")}"></div>
+      ${needs ? `<div class="field"><label for="${vocName}">Module Voc (V)</label><input id="${vocName}" inputmode="decimal" value="${esc(voc ?? "")}"></div>
+      <div class="field"><label for="${iscName}">Module Isc (A)</label><input id="${iscName}" inputmode="decimal" value="${esc(isc ?? "")}"></div>` : ""}
+      <p class="hint">${esc(hint)}</p>`,
+  };
+}
+
+function fitBody(ac) {
+  const fit = ac ? recommendAc(state) : recommend(state);
+  if (!fit) return { help: "Choose an inverter first.", html: "" };
+  if (ac) {
+    if (!state.acFitTouched) state.acCount = Math.max(1, fit.minimum);
+  } else if (!state.fitTouched) {
+    state.inverterCount = Math.max(1, fit.minimum);
+    if (fit.plan && !state.stringsTouched) state.stringsInConduit = Math.max(1, fit.plan.strings);
+  }
+  const count = ac ? state.acCount : state.inverterCount;
+  const below = belowMinimum(count, fit.minimum);
+  const model = ac
+    ? (state.acFamily === "tsi" ? inverterById("tsi") : inverterById(state.acInverterId))
+    : inverterById(state.inverterId);
+  const noun = model?.id === "pw3"
+    ? "Powerwall 3 units"
+    : model?.role === "micro"
+      ? "Microinverters"
+      : "Inverters";
+  const expansion = !ac && model?.id === "pw3"
+    ? `${stepper("expansionCount", state.expansionCount || 0, "Expansion kits")}<p class="hint">Expansion kits default to 0. They add storage only and no AC current.</p>`
+    : "";
+  return {
+    help: "This is the fewest that fit the data sheet. Use + or − to override.",
+    html: `<div class="callout info"><strong>Why this count.</strong> ${esc(fit.why)}</div>
+      ${fit.warnings.map((warning) => `<div class="callout warn">${esc(warning)}</div>`).join("")}
+      ${below ? `<div class="callout warn"><strong>Below the minimum.</strong> The data sheet needs at least ${esc(fit.minimum)}. The run will still size what you entered.</div>` : ""}
+      ${stepper(ac ? "acCount" : "inverterCount", count, noun)}
+      ${expansion}`,
+  };
 }
 
 function bodyFor(id) {
@@ -100,7 +201,7 @@ function bodyFor(id) {
     const models = invertersFor(state.system, state.voltage).map((item) => {
       const r = inverterRating(item, state.voltage, item.outputs?.[0]?.id);
       const sub = item.outputs
-        ? "Pick the output setting on the next screen."
+        ? "Panel count comes next. The unit count is filled in from that."
         : `${formatNameplate(r.amps)} A continuous${r.maxPer20A ? ` · ${r.maxPer20A} per 20 A branch` : ""}`;
       return choice(item.id, item.name, sub, state.inverterId === item.id, `${item.doc} · ${item.docDate}`);
     }).join("");
@@ -115,7 +216,44 @@ function bodyFor(id) {
       state.outputId === output.id,
       output.suggestedBreaker ? `Guide lists a ${output.suggestedBreaker} A breaker` : "",
     )).join("");
-    return { help: "The datasheet default for Powerwall 3 is 48 A. Lower settings are in the System Design Guide.", html: `<div class="choices">${cards}</div>` };
+    const help = inv?.id === "tsi"
+      ? "The kW setting sets the max DC input, 1.7 times that AC rating, used for the inverter count."
+      : "The datasheet default for Powerwall 3 is 48 A. Lower settings are in the System Design Guide. The unit count comes from the PV limits, not this AC setting.";
+    return { help, html: `<div class="choices">${cards}</div>` };
+  }
+  if (id === "panels" || id === "acPanels") return panelBody(id === "acPanels");
+  if (id === "fit" || id === "acFit") return fitBody(id === "acFit");
+  if (id === "acCouple") {
+    return {
+      help: "Powerwall 3 already includes a solar inverter. Answer yes only when another inverter is AC-coupled to it.",
+      html: `<div class="choices">${choice("no", "No", "Only the Powerwall's own solar inputs", state.acCouple === false)}
+        ${choice("yes", "Yes", "Enphase micros or a Tesla Solar Inverter, landed in the Gateway", state.acCouple === true)}</div>`,
+    };
+  }
+  if (id === "acType") {
+    return {
+      help: "The next screens ask for that inverter's panels and fill in the minimum count.",
+      html: `<div class="choices">${choice("enphase", "Enphase micros", "One micro per panel, split into 20 A branches", state.acFamily === "enphase")}
+        ${choice("tsi", "Tesla Solar Inverter", "String inverter, sized from its DC limits", state.acFamily === "tsi")}</div>`,
+    };
+  }
+  if (id === "acModel") {
+    const cards = invertersFor("enphase", state.voltage).map((item) => {
+      const r = inverterRating(item, state.voltage, null);
+      return choice(item.id, item.name, `${formatNameplate(r.amps)} A · ${r.maxPer20A} per 20 A branch`, state.acInverterId === item.id, `${item.doc} · ${item.docDate}`);
+    }).join("");
+    return { help: "This is the AC-coupled microinverter, not the Powerwall.", html: `<div class="choices">${cards}</div>` };
+  }
+  if (id === "acOutput") {
+    const model = inverterById("tsi");
+    const cards = model.outputs.map((output) => choice(
+      output.id,
+      output.label,
+      `${formatNameplate(output.amps)} A continuous`,
+      state.acOutputId === output.id,
+      output.suggestedBreaker ? `Guide lists a ${output.suggestedBreaker} A breaker` : "",
+    )).join("");
+    return { help: "Max DC for the count is 1.7 times this AC rating.", html: `<div class="choices">${cards}</div>` };
   }
   if (id === "count") {
     const noun = inv?.role === "micro" ? "microinverters" : "inverters";
@@ -220,7 +358,9 @@ function bodyFor(id) {
   }
   if (id === "gateway") {
     return {
-      help: "Venture Home standard. Gateway 3 is the whole-home service equipment between the meter and the main panel. The combiner and each Powerwall land in the Gateway. A line-side tap on the Gateway is not used. The 120% rule at the main panel does not size these runs.",
+      help: isPw3System(state)
+        ? "Venture Home standard. Gateway 3 is the whole-home service equipment between the meter and the main panel. Each Powerwall lands in the Gateway. An AC-coupled inverter lands there too. A line-side tap is not used. The 120% rule at the main panel does not size these runs."
+        : "Venture Home standard. Gateway 3 is the whole-home service equipment between the meter and the main panel. The combiner and each Powerwall land in the Gateway. A line-side tap on the Gateway is not used. The 120% rule at the main panel does not size these runs.",
       html: `<div class="choices">${choice("gateway", "Tesla Gateway 3", "Between the meter and the main panel. Combiner and Powerwall both land here.", true)}</div>`,
     };
   }
@@ -279,7 +419,8 @@ function bodyFor(id) {
       help: "Conduit for the feeder run, from the combiner or inverter to the disconnect and interconnection. Results always show the EMT size too.",
       html: `<div class="choices">${choice("emt", "EMT", "Venture Home default. This is the size on the results headline.", state.conduit === "emt")}</div>
         <details class="advanced" ${state.conduit !== "emt" ? "open" : ""}><summary>Other conduit types</summary><div class="choices">${advanced}</div></details>
-        ${hasBatteries(state) ? "" : stepper("mainOther", state.otherCircuitsMain, "Other circuits sharing the feeder run conduit (combiner/inverter to interconnection)")}`,
+        ${isPw3System(state) && state.acCouple === true ? stepper("acInFeeder", state.acCircuitsInFeeder || 0, "AC-coupled inverter circuits sharing the Powerwall-to-Gateway conduit") : ""}
+        ${hasBatteries(state) ? "" : stepper("mainOther", state.otherCircuitsMain, isPw3System(state) ? "Other circuits sharing the Powerwall-to-Gateway conduit" : "Other circuits sharing the feeder run conduit (combiner/inverter to interconnection)")}`,
     };
   }
   if (id === "ambient") {
@@ -394,7 +535,7 @@ function breadcrumb(section) {
     ? [
       ["Array", false],
       ["Roof run", section === "branch"],
-      ["Combiner", false],
+      [isPw3System(state) ? "Powerwall" : "Combiner", false],
       ["Feeder run", section === "feeder"],
       ["Gateway 3", false],
     ]
@@ -445,38 +586,65 @@ function renderResults() {
   if (design.error) return `<div class="callout warn">${esc(design.error)}</div>`;
   const mainH = headline(design.main);
   const branchH = design.branch ? headline(design.branch) : null;
-  const feederTitle = design.acCoupled ? "Feeder run: combiner to Gateway" : FEEDER_RESULT;
+  const titles = resultTitles(design);
   const pwTitle = "Powerwall circuit: Powerwall 3 to Gateway";
   const pwH = design.powerwall ? headline(design.powerwall) : null;
+  const acH = design.acFeeder ? headline(design.acFeeder) : null;
+  const acRoofH = design.acRoof ? headline(design.acRoof) : null;
   return `
     <div class="actions no-print">
       <button type="button" id="copy">Copy summary</button>
       <button type="button" id="print" onclick="window.print()">Print</button>
     </div>
-    ${design.warnings.map((w) => `<div class="callout warn"><strong>Check this.</strong>${esc(w)}</div>`).join("")}
+    ${design.warnings.map((w) => `<div class="callout warn"><strong>Check this.</strong> ${esc(w)}</div>`).join("")}
     ${design.acCoupled ? `<div class="callout info"><strong>AC-coupled to Gateway 3.</strong> Enphase PV is on the Gateway backup side, per Tesla third-party AC-coupling guidance. Confirm frequency-shift compatibility at design. ${esc(design.powerwall?.units || 1)} Powerwall 3 unit(s), each on its own circuit. Expansion units add no AC current. 48 A is the datasheet default. Any other output setting is from the System Design Guide. A line-side tap is not used, and the 120% rule at the main panel does not govern these runs.</div>` : ""}
+    ${design.pw3System ? `<div class="callout info"><strong>Powerwall 3 to Gateway 3.</strong> ${esc(design.units)} Powerwall 3 unit(s) at ${esc(formatNameplate(design.rating.amps))} A each. This sizes one of those circuits. ${esc(design.expansionCount)} expansion kit(s) add no AC current. ${esc(design.fit?.why || "")} A line-side tap is not used, and the 120% rule at the main panel does not govern.</div>` : ""}
     <div class="run-block">
-      <h2>${esc(feederTitle)}</h2>
+      <h2>${esc(titles.feeder)}</h2>
       ${tiles(mainH, design.main)}
     </div>
     ${design.powerwall ? `<div class="run-block"><h2>${esc(pwTitle)}</h2>${tiles(pwH, design.powerwall)}<p class="hint">${design.powerwall.sharedConduit ? "This Powerwall circuit is in the same conduit as the combiner feeder, so both use that conduit's fill and current-carrying count." : "This Powerwall circuit is in its own conduit from the Powerwall to the Gateway."}</p></div>` : ""}
+    ${design.acFeeder ? `<div class="run-block"><h2>${esc(titles.acFeeder)}</h2>${tiles(acH, design.acFeeder)}<p class="hint">${design.acFeeder.sharedConduit ? "This AC-coupled circuit is in the same conduit as the Powerwall, so both use that conduit's fill and current-carrying count." : "This AC-coupled circuit is in its own conduit to the Gateway."} ${esc(design.acFit?.why || "")}</p></div>` : ""}
     <div class="run-block">
-      <h2>${esc(ROOF_RESULT)}</h2>
+      <h2>${esc(titles.roof)}</h2>
       ${design.branch ? tiles(branchH, design.branch) : `<div class="callout warn">The string or branch was not sized. Enter a module Isc, or pick a microinverter that lists a branch limit.</div>`}
       ${design.branch?.companyMinimum ? `<div class="callout"><strong>Venture Home #10 copper minimum.</strong> Branch and string wires are never smaller than 10 AWG copper, even when a smaller wire would pass the code math. That is a company standard, not an NEC rule.${design.branch.kind === "branch" ? " Enphase branches use a 20 A 2-pole breaker, also a Venture Home standard." : ""}</div>` : ""}
     </div>
+    ${design.acRoof ? `<div class="run-block"><h2>${esc(titles.acRoof)}</h2>${tiles(acRoofH, design.acRoof)}<p class="hint">Uses the same roof height, temperature, and length as the Powerwall roof run.</p></div>` : ""}
     <h3 class="section-title">Derating</h3>
-    ${story(design.main, feederTitle)}
+    ${story(design.main, titles.feeder)}
     ${design.powerwall ? story(design.powerwall, pwTitle) : ""}
-    ${design.branch ? story(design.branch, ROOF_RESULT) : ""}
+    ${design.acFeeder ? story(design.acFeeder, titles.acFeeder) : ""}
+    ${design.branch ? story(design.branch, titles.roof) : ""}
+    ${design.acRoof ? story(design.acRoof, titles.acRoof) : ""}
     <h3 class="section-title">Checks</h3>
-    ${checks(design.main, feederTitle)}
+    ${checks(design.main, titles.feeder)}
     ${design.powerwall ? checks(design.powerwall, pwTitle) : ""}
-    ${design.branch ? checks(design.branch, ROOF_RESULT) : ""}
+    ${design.acFeeder ? checks(design.acFeeder, titles.acFeeder) : ""}
+    ${design.branch ? checks(design.branch, titles.roof) : ""}
+    ${design.acRoof ? checks(design.acRoof, titles.acRoof) : ""}
     ${extras(design)}
     <h3 class="section-title">Where the numbers come from</h3>
     ${sources(design)}
     <footer class="site-foot">Venture Home · for designers, electricians, and the engineering team.</footer>`;
+}
+
+function resultTitles(design) {
+  if (design.pw3System) {
+    const solar = design.acFamily === "tsi";
+    return {
+      feeder: "Powerwall circuit: Powerwall 3 to Gateway",
+      roof: "Roof run: array to Powerwall",
+      acFeeder: solar ? "Feeder run: Solar Inverter to Gateway" : "Feeder run: combiner to Gateway",
+      acRoof: solar ? "Roof run: array to Solar Inverter" : "Roof run: array to combiner",
+    };
+  }
+  return {
+    feeder: design.acCoupled ? "Feeder run: combiner to Gateway" : FEEDER_RESULT,
+    roof: ROOF_RESULT,
+    acFeeder: "",
+    acRoof: "",
+  };
 }
 
 function tiles(head, run) {
@@ -603,15 +771,25 @@ function sources(design) {
 function summaryText(design) {
   const main = headline(design.main);
   const branch = design.branch ? headline(design.branch) : null;
+  const titles = resultTitles(design);
   const lines = [
     "Venture Home wire sizing",
-    `${design.acCoupled ? "Feeder run: combiner to Gateway" : FEEDER_RESULT}: ${main.wire}, ${main.ocpd} OCPD, ${emtTrade(design.main)}`,
+    `${titles.feeder}: ${main.wire}, ${main.ocpd} OCPD, ${emtTrade(design.main)}`,
   ];
+  if (design.pw3System) lines.push(`${design.units} Powerwall 3 unit(s). ${design.expansionCount} expansion kit(s), 0 A each. ${design.fit?.why || ""}`);
   if (design.powerwall) {
     const pw = headline(design.powerwall);
     lines.push(`Powerwall circuit: Powerwall 3 to Gateway: ${pw.wire}, ${pw.ocpd} OCPD, ${emtTrade(design.powerwall)}`);
   }
-  if (branch) lines.push(`${ROOF_RESULT}: ${branch.wire}, ${branch.ocpd} OCPD, ${emtTrade(design.branch)}`);
+  if (design.acFeeder) {
+    const ac = headline(design.acFeeder);
+    lines.push(`${titles.acFeeder}: ${ac.wire}, ${ac.ocpd} OCPD, ${emtTrade(design.acFeeder)}`);
+  }
+  if (branch) lines.push(`${titles.roof}: ${branch.wire}, ${branch.ocpd} OCPD, ${emtTrade(design.branch)}`);
+  if (design.acRoof) {
+    const acRoof = headline(design.acRoof);
+    lines.push(`${titles.acRoof}: ${acRoof.wire}, ${acRoof.ocpd} OCPD, ${emtTrade(design.acRoof)}`);
+  }
   lines.push(`Current ${formatAmps(design.main.imax)} A × 1.25 = ${formatAmps(design.main.required)} A.`);
   lines.push(`Ambient ${formatAmps(design.main.ambientC)}°C, rooftop adder ${design.main.roof.adder}°C, factor ${design.main.ambient.factor}, ${design.main.ccc.count} current-carrying conductors at ${Math.round(design.main.ccc.factor * 100)}%.`);
   return lines.join("\n");
@@ -619,11 +797,38 @@ function summaryText(design) {
 
 function readNumbers() {
   const map = {
-    inverterCount: (v) => { state.inverterCount = clampInt(v, 1, 500); },
+    inverterCount: (v) => {
+      const next = clampInt(v, 1, 500);
+      if (next !== state.inverterCount) state.fitTouched = true;
+      state.inverterCount = next;
+      state.fitTouched = true;
+    },
+    panelCount: (v) => {
+      const next = clampInt(v, 1, 500);
+      if (next !== state.panelCount) {
+        state.fitTouched = false;
+        state.stringsTouched = false;
+      }
+      state.panelCount = next;
+    },
+    expansionCount: (v) => { state.expansionCount = clampInt(v, 0, 20); },
+    acPanelCount: (v) => {
+      const next = clampInt(v, 1, 500);
+      if (next !== state.acPanelCount) state.acFitTouched = false;
+      state.acPanelCount = next;
+    },
+    acCount: (v) => {
+      state.acCount = clampInt(v, 1, 500);
+      state.acFitTouched = true;
+    },
+    acInFeeder: (v) => { state.acCircuitsInFeeder = clampInt(v, 0, 20); },
     microsPerBranch: (v) => { state.microsPerBranch = clampInt(v, 1, 40); },
     branchesInConduit: (v) => { state.branchesInConduit = clampInt(v, 1, 80); },
     stringsParallel: (v) => { state.stringsParallel = clampInt(v, 1, 8); },
-    stringsInConduit: (v) => { state.stringsInConduit = clampInt(v, 1, 24); },
+    stringsInConduit: (v) => {
+      state.stringsInConduit = clampInt(v, 1, 24);
+      state.stringsTouched = true;
+    },
     batteryCount: (v) => { state.batteryCount = clampInt(v, 1, 20); },
     bus: (v) => { state.bus = clampInt(v, 1, 4000); },
     mainBreaker: (v) => { state.mainBreaker = clampInt(v, 1, 4000); },
@@ -641,14 +846,26 @@ function readNumbers() {
     state.ambientC = Number(ambient.value);
     state.ambientTouched = true;
   }
-  const isc = document.getElementById("moduleIsc");
-  if (isc) state.moduleIsc = isc.value === "" ? null : Number(isc.value);
+  readOptionalNumber("moduleIsc", "moduleIsc", () => { state.fitTouched = false; state.stringsTouched = false; });
+  readOptionalNumber("moduleWatts", "moduleWatts", () => { state.fitTouched = false; state.stringsTouched = false; });
+  readOptionalNumber("moduleVoc", "moduleVoc", () => { state.fitTouched = false; state.stringsTouched = false; });
+  readOptionalNumber("acModuleWatts", "acModuleWatts", () => { state.acFitTouched = false; });
+  readOptionalNumber("acModuleVoc", "acModuleVoc", () => { state.acFitTouched = false; });
+  readOptionalNumber("acModuleIsc", "acModuleIsc", () => { state.acFitTouched = false; });
   const length = document.getElementById("lengthFt");
   if (length) state.lengthFt = length.value === "" ? null : Number(length.value);
   const branchLength = document.getElementById("branchLengthFt");
   if (branchLength) state.branchLengthFt = branchLength.value === "" ? null : Number(branchLength.value);
   const volts = document.getElementById("stringVoltage");
   if (volts) state.stringVoltage = volts.value === "" ? null : Number(volts.value);
+}
+
+function readOptionalNumber(id, key, onChange) {
+  const el = document.getElementById(id);
+  if (!el) return;
+  const next = el.value === "" ? null : Number(el.value);
+  if (next !== state[key] && onChange) onChange();
+  state[key] = next;
 }
 
 function clampInt(value, min, max) {
@@ -674,8 +891,38 @@ function pick(id) {
     if (inv.voltage === 208) state.voltage = 208;
     state.microsPerBranch = null;
     state.branchesInConduit = null;
+    state.expansionCount = 0;
+    state.acCouple = null;
+    seedModule(inv, false);
+    const fit = recommend(state);
+    if (fit) state.inverterCount = Math.max(1, fit.minimum);
   } else if (step === "output") {
     state.outputId = id;
+    if (inverterById(state.inverterId)?.id === "tsi") state.fitTouched = false;
+  } else if (step === "acCouple") {
+    state.acCouple = id === "yes";
+    if (!state.acCouple) {
+      state.acFamily = null;
+      state.acInverterId = null;
+      state.acCount = 0;
+      state.acCircuitsInFeeder = 0;
+    }
+  } else if (step === "acType") {
+    state.acFamily = id;
+    state.acFitTouched = false;
+    state.acInverterId = id === "tsi" ? "tsi" : null;
+    if (id === "tsi") {
+      state.acOutputId = state.acOutputId || "7.6";
+      seedModule(inverterById("tsi"), true);
+    }
+  } else if (step === "acModel") {
+    state.acInverterId = id;
+    seedModule(inverterById(id), true);
+    const fit = recommendAc(state);
+    if (fit) state.acCount = Math.max(1, fit.minimum);
+  } else if (step === "acOutput") {
+    state.acOutputId = id;
+    state.acFitTouched = false;
   } else if (step === "battery") {
     state.wantsBattery = id === "yes";
     if (!state.wantsBattery) {
