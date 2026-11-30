@@ -1,0 +1,328 @@
+/**
+ * Turn wizard answers into the two sized runs (main AC and string/branch).
+ */
+import { batteryById, inverterById, inverterRating } from "./data/devices.js";
+import { territoryById } from "./data/states.js";
+import {
+  countCcc,
+  describeConductor,
+  loadSide120,
+  sizeRun,
+  splitBranches,
+  supplySideNote,
+} from "./engine.js";
+
+export function buildDesign(state) {
+  const inverter = inverterById(state.inverterId);
+  const rating = inverterRating(inverter, state.voltage, state.outputId);
+  const battery = state.wantsBattery ? batteryById(state.batteryId) : null;
+  const batteryRating = batteryCurrent(battery, state);
+  const territory = territoryById(state.stateId);
+  const edition = state.edition;
+  const warnings = [];
+  const flags = [];
+
+  if (!inverter || !rating) {
+    return { error: "Choose an inverter first." };
+  }
+
+  const inverterAmps = rating.amps * state.inverterCount;
+  const batteryAmps = battery ? batteryRating.amps * state.batteryCount : 0;
+
+  if (battery && battery.amps === 0) {
+    flags.push({
+      level: "info",
+      text: `${battery.name} does not add AC current. ${battery.note}`,
+    });
+  }
+  if (rating.output && rating.output.verified === false) {
+    flags.push({ level: "warn", text: "This output current was not verified from a manufacturer document." });
+  }
+  if (rating.output?.source && rating.output.id !== "48") {
+    flags.push({ level: "info", text: rating.output.source });
+  }
+  if (inverter.pv?.flag) flags.push({ level: "warn", text: inverter.pv.flag });
+  if (inverter.note) flags.push({ level: "info", text: inverter.note });
+  if (territory?.note) flags.push({ level: "info", text: territory.note });
+
+  const circuit = state.circuit;
+  let mainImax = 0;
+  let mainLabel = "Inverter output";
+  if (circuit === "pv" || circuit === "combined") mainImax += inverterAmps;
+  if (circuit === "battery" || circuit === "combined") mainImax += batteryAmps;
+  if (circuit === "battery") mainLabel = "Battery output";
+  if (circuit === "combined") mainLabel = "Combined inverter and battery output";
+  if (mainImax <= 0) {
+    warnings.push("This run has no AC current to size. Check the circuit and the devices.");
+  }
+
+  const mainCcc = countCcc({
+    circuits: 1,
+    conductorsPerCircuit: 2,
+    batteryCircuits: circuit === "pv" ? state.batteryCircuitsMain : 0,
+    otherCircuits: state.otherCircuitsMain,
+    neutralCarries: state.neutral === "carries",
+  });
+
+  const main = sizeRun({
+    imax: mainImax,
+    material: state.material,
+    terminalC: state.terminal,
+    ambientC: state.ambientC,
+    edition,
+    onRoof: state.mainOnRoof,
+    distanceIn: state.mainRoofIn,
+    insulation: state.insulation,
+    ccc: mainCcc.total,
+    supplySide: state.interconnection === "supply",
+    lengthFt: state.lengthFt,
+    voltage: rating.voltage || 240,
+    hots: 2,
+    neutralsInRaceway: state.neutral === "none" ? 0 : 1,
+    parallelCircuits: 1,
+  });
+  main.label = mainLabel;
+  main.cccDetail = mainCcc;
+  main.kind = "ac";
+
+  const branch = buildBranch(state, inverter, rating, edition, warnings, flags);
+
+  let loadSide = null;
+  if (state.interconnection === "load") {
+    loadSide = loadSide120(state.bus, state.mainBreaker);
+    loadSide.passes = main.ocpd <= loadSide.allowedBreaker + 1e-6;
+  }
+
+  const supply = state.interconnection === "supply" ? supplySideNote(edition) : null;
+
+  if (main.ocpdBelowRequired) {
+    warnings.push(
+      `The device is fixed at ${main.ocpd} A, which is below 125% of the current (${main.required} A).`,
+    );
+  }
+  if (main.noSolution) {
+    warnings.push("No conductor in the table passes both checks for the main run.");
+  }
+  if (battery?.maxConductor && main.chosen && state.circuit !== "pv") {
+    const tooBig = isLargerThan(main.chosen.conductor.id, battery.maxConductor);
+    if (tooBig) {
+      warnings.push(
+        `${battery.name} terminals accept up to 3 AWG. The calculated conductor is larger than that lug.`,
+      );
+    }
+  }
+
+  return {
+    inverter,
+    rating,
+    battery,
+    batteryRating,
+    territory,
+    edition,
+    main,
+    branch,
+    loadSide,
+    supply,
+    warnings,
+    flags,
+    mainCcc,
+  };
+}
+
+function buildBranch(state, inverter, rating, edition, warnings, flags) {
+  if (inverter.family === "enphase" && inverter.role === "micro") {
+    const maxPer = rating.maxPer20A;
+    if (!maxPer) {
+      flags.push({
+        level: "warn",
+        text: "The data sheet in this project does not list a maximum unit count per 20 A branch for this model. The branch was not auto-split.",
+      });
+      return null;
+    }
+    const per = state.microsPerBranch || maxPer;
+    const exceeded = per > maxPer;
+    if (exceeded) {
+      warnings.push(
+        `${per} ${inverter.name} units on one branch exceeds the data sheet maximum of ${maxPer} per 20 A branch at ${rating.voltage} V.`,
+      );
+    }
+    const layout = splitBranches(state.inverterCount, per);
+    const inConduit = clamp(state.branchesInConduit || layout.branches, 1, layout.branches);
+    const ccc = countCcc({
+      circuits: inConduit,
+      conductorsPerCircuit: 2,
+      batteryCircuits: state.batteryCircuitsBranch,
+      otherCircuits: state.otherCircuitsBranch,
+      neutralCarries: false,
+    });
+    const imax = layout.fullest * rating.amps;
+    const run = sizeRun({
+      imax,
+      material: "cu",
+      terminalC: state.terminal,
+      ambientC: state.ambientC,
+      edition,
+      onRoof: state.branchOnRoof,
+      distanceIn: state.branchRoofIn,
+      insulation: state.insulation,
+      ccc: ccc.total,
+      fixedOcpd: 20,
+      minConductorId: "10",
+      lengthFt: state.branchLengthFt,
+      voltage: rating.voltage || 240,
+      hots: 2,
+      neutralsInRaceway: 0,
+      parallelCircuits: inConduit,
+    });
+    run.label = "Enphase branch circuit";
+    run.kind = "branch";
+    run.cccDetail = ccc;
+    run.layout = layout;
+    run.inConduit = inConduit;
+    run.exceeded = exceeded;
+    run.maxPer = maxPer;
+    run.companyMinimum = true;
+    if (run.ocpdBelowRequired) {
+      warnings.push(
+        `125% of the fullest branch is ${run.required} A, which is above the 20 A Venture Home branch breaker.`,
+      );
+    }
+    return run;
+  }
+
+  if (inverter.family === "tesla") {
+    const isc = Number(state.moduleIsc);
+    if (!Number.isFinite(isc) || isc <= 0) {
+      flags.push({
+        level: "warn",
+        text: "Module Isc was not entered, so the DC string was not sized. The NEC sizes a PV source circuit from the module short-circuit current, and that number is not on the inverter data sheet.",
+      });
+      return null;
+    }
+    const parallel = Math.max(1, state.stringsParallel || 1);
+    const inConduit = Math.max(1, state.stringsInConduit || 1);
+    const pv = inverter.pv;
+    if (pv && parallel * isc > pv.isc + 1e-6) {
+      warnings.push(
+        `${parallel} × ${isc} A Isc is ${round(parallel * isc)} A. The ${inverter.name} data sheet limit is ${pv.isc} A Isc per MPPT` +
+          (pv.iscJumper ? ` (${pv.iscJumper} A if two MPPTs are jumpered).` : "."),
+      );
+    }
+    const ccc = countCcc({
+      circuits: inConduit,
+      conductorsPerCircuit: 2,
+      batteryCircuits: state.batteryCircuitsBranch,
+      otherCircuits: state.otherCircuitsBranch,
+      neutralCarries: false,
+    });
+    // 690.8(A): maximum current is 125% of Isc. sizeRun applies 125% again.
+    const imax = isc * 1.25 * parallel;
+    const run = sizeRun({
+      imax,
+      material: "cu",
+      terminalC: state.terminal,
+      ambientC: state.ambientC,
+      edition,
+      onRoof: state.branchOnRoof,
+      distanceIn: state.branchRoofIn,
+      insulation: state.insulation,
+      ccc: ccc.total,
+      minConductorId: "10",
+      lengthFt: state.branchLengthFt,
+      voltage: state.stringVoltage || null,
+      hots: 2,
+      neutralsInRaceway: 0,
+      parallelCircuits: inConduit,
+    });
+    if (!state.stringVoltage) run.voltageDrop = null;
+    run.label = "PV string (DC source circuit)";
+    run.kind = "string";
+    run.cccDetail = ccc;
+    run.inConduit = inConduit;
+    run.parallel = parallel;
+    run.isc = isc;
+    run.companyMinimum = true;
+    run.fuseNote =
+      parallel <= 1
+        ? "A single PV source circuit often does not need a fuse where the conductors are sized for the only available current (690.9). The breaker/fuse size shown is the 125% device if you do protect the circuit."
+        : "Paralleled strings are a PV source circuit that is normally fused. The device shown is the next standard size at or above 125% of the 690.8(A) current.";
+    return run;
+  }
+  return null;
+}
+
+function batteryCurrent(battery, state) {
+  if (!battery) return { amps: 0 };
+  if (battery.configurable) {
+    const inverter = inverterById("pw3");
+    const rating = inverterRating(inverter, 240, state.batteryOutputId || "48");
+    return { amps: rating.amps, output: rating.output };
+  }
+  return { amps: battery.amps };
+}
+
+function clamp(n, min, max) {
+  return Math.min(max, Math.max(min, n));
+}
+
+function round(n) {
+  return Math.round(n * 100) / 100;
+}
+
+const ORDER = ["14", "12", "10", "8", "6", "4", "3", "2", "1", "1/0", "2/0", "3/0", "4/0", "250"];
+function isLargerThan(id, maxId) {
+  return ORDER.indexOf(id) > ORDER.indexOf(maxId);
+}
+
+export function headline(run) {
+  if (!run || run.noSolution || !run.chosen) {
+    return { wire: "No size passes", ocpd: run ? `${run.ocpd} A` : "—", conduit: "—" };
+  }
+  return {
+    wire: describeConductor(run.chosen.conductor, run.material),
+    ocpd: run.fixedOcpd ? `${run.ocpd} A` : `${run.ocpd} A`,
+    conduit: run.conduit?.emt?.label || "—",
+  };
+}
+
+export function defaultState() {
+  return {
+    voltage: 240,
+    inverterId: null,
+    outputId: "48",
+    inverterCount: 1,
+    microsPerBranch: null,
+    branchesInConduit: null,
+    moduleIsc: null,
+    stringsParallel: 1,
+    stringsInConduit: 1,
+    stringVoltage: null,
+    system: null,
+    wantsBattery: null,
+    batteryId: null,
+    batteryCount: 0,
+    batteryOutputId: "48",
+    stateId: null,
+    edition: 2020,
+    circuit: "pv",
+    interconnection: null,
+    bus: 200,
+    mainBreaker: 200,
+    material: "cu",
+    terminal: 75,
+    insulation: "thwn2",
+    conduit: "emt",
+    ambientC: 33,
+    mainOnRoof: false,
+    mainRoofIn: 0.5,
+    branchOnRoof: true,
+    branchRoofIn: 0.5,
+    neutral: "none",
+    batteryCircuitsMain: 0,
+    otherCircuitsMain: 0,
+    batteryCircuitsBranch: 0,
+    otherCircuitsBranch: 0,
+    lengthFt: null,
+    branchLengthFt: null,
+  };
+}
