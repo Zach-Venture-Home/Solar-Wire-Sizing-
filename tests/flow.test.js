@@ -119,6 +119,9 @@ describe("wizard steps follow the answers", () => {
     assert.ok(ids.indexOf("stringsConduit") < ids.indexOf("shareBranch"));
     assert.ok(ids.indexOf("shareBranch") < ids.indexOf("branchLength"));
     assert.equal(ids.includes("branches"), false);
-    assert.equal(wizardSteps(state).find((item) => item.id === "isc").sectionLabel, "Branch circuits & strings");
+    assert.equal(wizardSteps(state).find((item) => item.id === "isc").sectionLabel, "Roof run");
+    assert.equal(wizardSteps(state).find((item) => item.id === "shareMain").sectionLabel, "Feeder run");
+    const vague = wizardSteps(state).filter((item) => /this conduit/i.test(item.title));
+    assert.deepEqual(vague.map((item) => item.id), []);
   });
 });

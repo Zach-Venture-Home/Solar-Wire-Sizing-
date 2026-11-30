@@ -35,15 +35,15 @@ Covered cases include:
 One question per screen, with Back and Next. The progress bar names the section.
 
 1. **System setup.** Enphase or Tesla, the inverter and how many, batteries (model and count only if you add them), state, and the NEC edition. The state suggests the edition and a design temperature. Both can be changed.
-2. **Feeder.** The main AC run, in one block: which run (only if there are batteries; otherwise it is the inverter output and that screen is skipped), supply-side or load-side, conductor, terminals, insulation, conduit, design temperature, whether the feeder is on the roof, neutral, other circuits in that conduit, and an optional feeder length.
-3. **Branch circuits and strings.** After the feeder: Enphase branch grouping, or Tesla module Isc and strings in parallel, then whether that conduit is on the roof, how many of those circuits share it, anything else in the pipe, and an optional length.
+2. **Feeder run** (combiner or inverter to the disconnect and interconnection). Which output is on that run, only if there are batteries. Then how it lands, conductor, terminals, insulation, conduit, outdoor temperature, whether that run is on the roof, neutral, other circuits in the conduit from the combiner to the interconnection, and an optional length.
+3. **Roof run** (array down to the combiner or inverter). Enphase branch grouping, or Tesla module Isc and strings in parallel, then whether that run is on the roof, how many of those circuits share the conduit from the roof down, anything else in that conduit, and an optional length.
 4. **Results.**
 
 EMT is the default conduit. The results headline always shows the EMT size. PVC Schedule 40, PVC Schedule 80, RMC, and LFMC are optional.
 
 ## Results
 
-The top of the results screen is the three answers for the main AC run, then the same three for the branch or string:
+The top of the results screen is the three answers for the feeder run (combiner to interconnection), then the same three for the roof run (array to combiner):
 
 - wire size
 - overcurrent device

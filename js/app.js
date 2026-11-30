@@ -2,7 +2,7 @@ import { MODULE_NOTE, batteriesFor, inverterById, inverterRating, invertersFor }
 import { ROOFTOP_2014 } from "./data/nec.js";
 import { TERRITORIES, territoryById } from "./data/states.js";
 import { describeConductor, formatAmps, splitBranches } from "./engine.js";
-import { fallbackStep, normalizeWizard, showBatteryInConduit, wizardSteps } from "./flow.js";
+import { FEEDER_RESULT, ROOF_RESULT, fallbackStep, normalizeWizard, showBatteryInConduit, wizardSteps } from "./flow.js";
 import { buildDesign, defaultState, headline } from "./job.js";
 
 const state = defaultState();
@@ -132,7 +132,7 @@ function bodyFor(id) {
       ? `<div class="callout warn"><strong>Over the data sheet limit.</strong>${esc(per)} units is more than the ${esc(max)} allowed on a 20 A branch at ${esc(rating.voltage)} V (${esc(inv.doc)}).</div>`
       : "";
     return {
-      help: `Venture Home puts every Enphase branch on a 20 A 2-pole breaker, and the wire is at least 10 AWG copper. ${inv.name} allows ${max} per branch at ${rating.voltage} V. We split ${state.inverterCount} units into the fewest branches that stay at that count.`,
+      help: `Roof run, array to the combiner. Every Enphase branch is a 20 A 2-pole breaker and at least 10 AWG copper. ${inv.name} allows ${max} per branch at ${rating.voltage} V. The count below is the fewest branches that stay at that limit.`,
       html: `${warn}
         <div class="callout info"><strong>${esc(layout.branches)} branch circuits.</strong>
         Full branches carry ${esc(layout.fullest)} micros. ${layout.lastCount === layout.fullest ? "Every branch is full." : `The last branch carries ${esc(layout.lastCount)}.`}</div>
@@ -145,26 +145,26 @@ function bodyFor(id) {
     const layout = splitBranches(state.inverterCount, per);
     const inConduit = state.branchesInConduit || layout.branches;
     return {
-      help: "Each 240 V branch in the conduit counts as 2 current-carrying conductors. If each branch has its own conduit, set this to 1. The equipment ground is not counted.",
-      html: stepper("branchesInConduit", Math.min(inConduit, layout.branches), `Branch circuits in this conduit (of ${layout.branches})`),
+      help: "Roof run only: array down to the combiner. Each branch in that conduit counts as 2 current-carrying conductors. Set this to 1 if each branch has its own conduit. The equipment ground is not counted.",
+      html: stepper("branchesInConduit", Math.min(inConduit, layout.branches), `Branch circuits in the conduit from the roof down to the combiner (of ${layout.branches})`),
     };
   }
   if (id === "isc") {
     return {
-      help: "Use Isc from the module data sheet. The inverter sheet does not list your module's Isc, so this number is required before the string can be sized.",
+      help: "From the module data sheet. The inverter sheet does not list it. This is the current in each string on the roof run.",
       html: `${pvLimits(inv)}<div class="field"><label for="moduleIsc">Module Isc (amps)</label><input id="moduleIsc" inputmode="decimal" value="${esc(state.moduleIsc ?? "")}" placeholder="for example 13.2"></div>`,
     };
   }
   if (id === "parallel") {
     return {
-      help: "Most MPPT inputs are one string. Enter how many strings are paralleled on the circuit you are sizing. That raises the current.",
+      help: "Strings tied together before the conduit from the roof down to the inverter. One string per input is the usual case. Paralleling raises the current.",
       html: stepper("stringsParallel", state.stringsParallel, "Strings in parallel on this circuit"),
     };
   }
   if (id === "stringsConduit") {
     return {
-      help: "Each string in the conduit is two current-carrying conductors. If the strings are paralleled on the roof and only one pair continues in the pipe, enter 1.",
-      html: stepper("stringsInConduit", state.stringsInConduit, "String circuits in this conduit"),
+      help: "Roof run only: array down to the combiner or inverter. Each string in that conduit is 2 current-carrying conductors. If the strings are paralleled on the roof and only one pair continues down, enter 1.",
+      html: stepper("stringsInConduit", state.stringsInConduit, "Strings in the conduit from the roof down to the combiner/inverter"),
     };
   }
   if (id === "battery") {
@@ -208,17 +208,17 @@ function bodyFor(id) {
   }
   if (id === "circuit") {
     return {
-      help: "Size the conductors for the run you are actually pulling. Branch and string wires are sized either way.",
+      help: "The feeder run is the conduit from the combiner or inverter to the AC disconnect and the interconnection. The roof run is sized either way.",
       html: `<div class="choices">
-        ${choice("pv", "Inverter output", "Combiner or inverter to the disconnect and the point of connection", state.circuit === "pv")}
-        ${choice("battery", "Battery output only", "Battery to the disconnect. Inverter current is not included.", state.circuit === "battery")}
-        ${choice("combined", "Inverter and battery together", "One run that carries both outputs", state.circuit === "combined")}
+        ${choice("pv", "Inverter output", "Combiner or inverter output, through the disconnect, to the interconnection", state.circuit === "pv")}
+        ${choice("battery", "Battery output only", "Battery to the disconnect and interconnection. Inverter current is not included.", state.circuit === "battery")}
+        ${choice("combined", "Inverter and battery together", "One feeder run carrying both outputs to the interconnection", state.circuit === "combined")}
       </div>`,
     };
   }
   if (id === "interconnect") {
     return {
-      help: "Supply-side is a tap ahead of the main breaker. Load-side is a breaker in a panel.",
+      help: "Where the feeder run lands at the main panel or meter.",
       html: `<div class="choices">
         ${choice("supply", "Supply-side connection", "Minimum wire size and an in-building length note, by code edition", state.interconnection === "supply")}
         ${choice("load", "Load-side breaker", "We will check the 120% rule against the bus and main you enter", state.interconnection === "load")}
@@ -227,27 +227,27 @@ function bodyFor(id) {
   }
   if (id === "panel") {
     return {
-      help: "The 120% rule is 125% of the inverter current plus the main breaker, not more than 120% of the bus. The backfeed breaker sits at the opposite end from the main.",
+      help: "For a load-side breaker at the interconnection. 125% of the source current plus the main cannot exceed 120% of the bus. The backfeed breaker sits opposite the main.",
       html: `${stepper("bus", state.bus, "Bus rating (amps)")}${stepper("mainBreaker", state.mainBreaker, "Main breaker (amps)")}`,
     };
   }
   if (id === "material") {
     return {
-      help: "Branch and string wires stay copper. This choice is only the main AC run.",
+      help: "Feeder run only, combiner to interconnection. The roof run is always copper.",
       html: `<div class="choices">${choice("cu", "Copper", "Typical for residential solar", state.material === "cu")}
         ${choice("al", "Aluminum", "Allowed where the lugs are rated for it", state.material === "al")}</div>`,
     };
   }
   if (id === "terminal") {
     return {
-      help: "Most modern breakers are marked 75°C. Use 60°C only when the equipment is not marked 75°C.",
+      help: "Lugs and breakers on the feeder run. 75°C is typical. The roof run uses the same rating.",
       html: `<div class="choices">${choice("75", "75°C terminals", "Termination check uses the 75°C column, with no derating", state.terminal === 75)}
         ${choice("60", "60°C terminals", "Termination check uses the 60°C column", state.terminal === 60)}</div>`,
     };
   }
   if (id === "insulation") {
     return {
-      help: "Both start in the 90°C column. XHHW-2 does not take the rooftop temperature adder.",
+      help: "Feeder run and roof run use the same insulation. Both start in the 90°C column. XHHW-2 skips the rooftop temperature adder.",
       html: `<div class="choices">${choice("thwn2", "THWN-2", "The usual wet-location wire", state.insulation === "thwn2")}
         ${choice("xhhw2", "XHHW-2", "Exempt from the rooftop adder", state.insulation === "xhhw2")}</div>`,
     };
@@ -258,7 +258,7 @@ function bodyFor(id) {
       return choice(id, labels[id], "Shown in addition to the EMT size", state.conduit === id);
     }).join("");
     return {
-      help: "The results always lead with the EMT size. Another conduit is optional.",
+      help: "Conduit for the feeder run, from the combiner or inverter to the disconnect and interconnection. Results always show the EMT size too.",
       html: `<div class="choices">${choice("emt", "EMT", "Venture Home default. This is the size on the results headline.", state.conduit === "emt")}</div>
         <details class="advanced" ${state.conduit !== "emt" ? "open" : ""}><summary>Other conduit types</summary><div class="choices">${advanced}</div></details>`,
     };
@@ -266,7 +266,7 @@ function bodyFor(id) {
   if (id === "ambient") {
     const place = territoryById(state.stateId);
     return {
-      help: `Starting point is the rounded ASHRAE 2% cooling temperature for ${place ? place.station : "this region"} (${place ? place.ambientC : 33}°C). Use the site design temperature if you have it. Derating is applied on every run.`,
+      help: `Outdoor temperature for the feeder run and the roof run. Suggested ${place ? place.ambientC : 33}°C for ${place ? place.station : "this area"}. A roof adder, if any, is added on top for a run that is on the roof.`,
       html: `<div class="field"><label for="ambientC">Design temperature (°C)</label><input id="ambientC" inputmode="decimal" value="${esc(state.ambientC)}"></div>
         <p class="hint">This temperature is corrected with the ambient table, then the rooftop adder is stacked on top before the factor is chosen.</p>`,
     };
@@ -274,11 +274,14 @@ function bodyFor(id) {
   if (id === "roofMain" || id === "roofBranch") {
     const on = id === "roofMain" ? state.mainOnRoof : state.branchOnRoof;
     const dist = id === "roofMain" ? state.mainRoofIn : state.branchRoofIn;
-    return { help: roofHelp(state.edition), html: roofChoices(on, dist, state.edition) };
+    const where = id === "roofMain"
+      ? "Feeder run, from the combiner or inverter to the disconnect and interconnection. "
+      : "Roof run, from the array down to the combiner or inverter. ";
+    return { help: where + roofHelp(state.edition), html: roofChoices(on, dist, state.edition) };
   }
   if (id === "neutral") {
     return {
-      help: "A neutral counts toward conduit fill if you pull it. It counts as a current-carrying conductor only if it carries current. The equipment ground never counts as current-carrying.",
+      help: "Feeder run only, combiner to interconnection. A pulled neutral counts for fill. It counts as a current-carrying conductor only if it carries current. The equipment ground never does.",
       html: `<div class="choices">
         ${choice("none", "No neutral", "Two hots only. Typical Enphase combiner output and Tesla Solar Inverter output.", state.neutral === "none")}
         ${choice("pulled", "Neutral is pulled, but carries no current", "It is in the pipe for fill, and it is not in the derating count.", state.neutral === "pulled")}
@@ -291,24 +294,27 @@ function bodyFor(id) {
     const other = id === "shareMain" ? state.otherCircuitsMain : state.otherCircuitsBranch;
     const which = id === "shareMain" ? "main" : "branch";
     const askBattery = showBatteryInConduit(state, id);
+    const place = id === "shareMain"
+      ? "the conduit from the combiner to the interconnection"
+      : "the conduit from the roof down to the combiner/inverter";
     return {
       help: askBattery
-        ? "Every extra 240 V circuit in this pipe adds 2 current-carrying conductors. Leave these at 0 if nothing else is in the conduit. Do not count a circuit that is already the run you are sizing."
-        : "Every other 240 V circuit in this pipe adds 2 current-carrying conductors. Leave this at 0 if the pipe holds only the run you are sizing.",
-      html: `${askBattery ? stepper(which + "Battery", battery, "Battery or Powerwall circuits in this conduit") : ""}
-        ${stepper(which + "Other", other, "Any other circuits in this conduit")}`,
+        ? `Each extra 240 V circuit in ${place} adds 2 current-carrying conductors. Do not count the circuit you are already sizing. Leave these at 0 if nothing else is in that conduit.`
+        : `Each extra 240 V circuit in ${place} adds 2 current-carrying conductors. Leave this at 0 if that conduit holds only this run.`,
+      html: `${askBattery ? stepper(which + "Battery", battery, `Battery or Powerwall circuits in ${place}`) : ""}
+        ${stepper(which + "Other", other, `Other circuits in ${place}`)}`,
     };
   }
   if (id === "length") {
     return {
-      help: "Optional. One-way length of the feeder. Leave it blank to skip voltage drop. The check uses the operating current, not the 125% figure.",
-      html: `<div class="field"><label for="lengthFt">Feeder, one-way feet</label><input id="lengthFt" inputmode="decimal" placeholder="optional" value="${esc(state.lengthFt ?? "")}"></div>`,
+      help: "Optional. One-way feet from the combiner or inverter to the interconnection. Blank skips voltage drop. The check uses operating current, not the 125% figure.",
+      html: `<div class="field"><label for="lengthFt">Feeder run, one-way feet</label><input id="lengthFt" inputmode="decimal" placeholder="optional" value="${esc(state.lengthFt ?? "")}"></div>`,
     };
   }
   if (id === "branchLength") {
     return {
-      help: "Optional. Leave it blank to skip voltage drop on the branch or string.",
-      html: `<div class="field"><label for="branchLengthFt">Branch or string, one-way feet</label><input id="branchLengthFt" inputmode="decimal" placeholder="optional" value="${esc(state.branchLengthFt ?? "")}"></div>
+      help: "Optional. One-way feet from the array to the combiner or inverter. Blank skips voltage drop on the roof run.",
+      html: `<div class="field"><label for="branchLengthFt">Roof run, one-way feet</label><input id="branchLengthFt" inputmode="decimal" placeholder="optional" value="${esc(state.branchLengthFt ?? "")}"></div>
         ${inv?.family === "tesla" ? `<div class="field"><label for="stringVoltage">String operating voltage</label><input id="stringVoltage" inputmode="decimal" placeholder="optional, needed for a DC drop" value="${esc(state.stringVoltage ?? "")}"></div>` : ""}`,
     };
   }
@@ -371,6 +377,19 @@ function pvLimits(inv) {
   return `<div class="callout info"><strong>Inverter string limits</strong>${esc(lines.join(". "))}.</div>${flag}`;
 }
 
+function breadcrumb(section) {
+  if (section !== "feeder" && section !== "branch") return "";
+  const parts = [
+    ["Array", false],
+    ["Roof run", section === "branch"],
+    ["Combiner/Inverter", false],
+    ["Feeder run", section === "feeder"],
+    ["Disconnect", false],
+    ["Interconnection", false],
+  ];
+  return `<p class="crumb">${parts.map(([label, on]) => `<span class="${on ? "is-on" : ""}">${esc(label)}</span>`).join('<span class="crumb-arrow" aria-hidden="true">→</span>')}</p>`;
+}
+
 function render() {
   const list = listNow();
   const index = Math.max(0, list.findIndex((step) => step.id === stepId));
@@ -386,6 +405,7 @@ function render() {
     </div>
     <section class="panel">
       <p class="section-kicker">${esc(step.sectionLabel)}</p>
+      ${breadcrumb(step.section)}
       <h1>${esc(step.title)}</h1>
       ${view.help ? `<p class="help">${esc(view.help)}</p>` : ""}
       ${view.html}
@@ -406,7 +426,6 @@ function renderResults() {
   if (design.error) return `<div class="callout warn">${esc(design.error)}</div>`;
   const mainH = headline(design.main);
   const branchH = design.branch ? headline(design.branch) : null;
-  const branchTitle = design.branch?.kind === "string" ? "PV strings" : "Branch circuits";
   return `
     <div class="actions no-print">
       <button type="button" id="copy">Copy summary</button>
@@ -414,20 +433,20 @@ function renderResults() {
     </div>
     ${design.warnings.map((w) => `<div class="callout warn"><strong>Check this.</strong>${esc(w)}</div>`).join("")}
     <div class="run-block">
-      <h2>Main AC run</h2>
+      <h2>${esc(FEEDER_RESULT)}</h2>
       ${tiles(mainH, design.main)}
     </div>
     <div class="run-block">
-      <h2>${esc(branchTitle)}</h2>
+      <h2>${esc(ROOF_RESULT)}</h2>
       ${design.branch ? tiles(branchH, design.branch) : `<div class="callout warn">The string or branch was not sized. Enter a module Isc, or pick a microinverter that lists a branch limit.</div>`}
       ${design.branch?.companyMinimum ? `<div class="callout"><strong>Venture Home #10 copper minimum.</strong> Branch and string wires are never smaller than 10 AWG copper, even when a smaller wire would pass the code math. That is a company standard, not an NEC rule.${design.branch.kind === "branch" ? " Enphase branches use a 20 A 2-pole breaker, also a Venture Home standard." : ""}</div>` : ""}
     </div>
     <h3 class="section-title">Derating</h3>
-    ${story(design.main, "Main AC run")}
-    ${design.branch ? story(design.branch, branchTitle) : ""}
+    ${story(design.main, FEEDER_RESULT)}
+    ${design.branch ? story(design.branch, ROOF_RESULT) : ""}
     <h3 class="section-title">Checks</h3>
-    ${checks(design.main, "Main AC run")}
-    ${design.branch ? checks(design.branch, branchTitle) : ""}
+    ${checks(design.main, FEEDER_RESULT)}
+    ${design.branch ? checks(design.branch, ROOF_RESULT) : ""}
     ${extras(design)}
     <h3 class="section-title">Where the numbers come from</h3>
     ${sources(design)}
@@ -491,10 +510,10 @@ function checks(run, title) {
 
 function extras(design) {
   const blocks = [];
-  blocks.push(egcLine(design.main, "Main"));
-  if (design.branch) blocks.push(egcLine(design.branch, design.branch.kind === "string" ? "String" : "Branch"));
-  blocks.push(conduitLine(design.main, "Main"));
-  if (design.branch) blocks.push(conduitLine(design.branch, design.branch.kind === "string" ? "String" : "Branch"));
+  blocks.push(egcLine(design.main, "Feeder run"));
+  if (design.branch) blocks.push(egcLine(design.branch, "Roof run"));
+  blocks.push(conduitLine(design.main, "Feeder run"));
+  if (design.branch) blocks.push(conduitLine(design.branch, "Roof run"));
   if (design.loadSide) {
     const ok = design.loadSide.passes;
     blocks.push(`<div class="check"><div><strong>120% rule, ${esc(design.main.cite.loadSide)}</strong><div>A ${esc(design.loadSide.bus)} A bus with a ${esc(design.loadSide.main)} A main allows a backfeed breaker up to ${esc(formatAmps(design.loadSide.allowedBreaker))} A. This run needs ${esc(design.main.ocpd)} A. The breaker has to sit at the opposite end from the main.</div></div><span class="pill ${ok ? "pass" : "fail"}">${ok ? "PASS" : "FAIL"}</span></div>`);
@@ -503,7 +522,7 @@ function extras(design) {
   if (design.branch?.fuseNote) blocks.push(`<p class="hint">${esc(design.branch.fuseNote)}</p>`);
   if (design.branch?.layout) {
     const layout = design.branch.layout;
-    blocks.push(`<p class="hint">${esc(layout.total)} micros split into ${esc(layout.branches)} branches. The fullest branch has ${esc(layout.fullest)}. ${esc(design.branch.inConduit)} of those branches are in the conduit that was sized. Data sheet maximum is ${esc(design.branch.maxPer)} per 20 A branch.</p>`);
+    blocks.push(`<p class="hint">${esc(layout.total)} micros split into ${esc(layout.branches)} roof-run branches. The fullest branch has ${esc(layout.fullest)}. ${esc(design.branch.inConduit)} of those share the conduit from the roof down to the combiner. Data sheet maximum is ${esc(design.branch.maxPer)} per 20 A branch.</p>`);
   }
   const vd = [design.main.voltageDrop, design.branch?.voltageDrop].filter(Boolean);
   if (vd.length) {
@@ -532,7 +551,7 @@ function conduitLine(run, label) {
   const alt = other ? ` ${other.label} is the other conduit you picked.` : "";
   const extra = (run.cccDetail?.batteryCircuits || 0) + (run.cccDetail?.otherCircuits || 0);
   const extraNote = extra
-    ? " Other circuits in this pipe are included in the derating. Their wire size is not in this fill number."
+    ? " Other circuits in that conduit are included in the derating. Their wire size is not in this fill number."
     : "";
   return `<p><strong>${esc(label)} fill:</strong> ${esc(fill)}${esc(alt)} One equipment ground is counted for the pipe.${esc(extraNote)}</p>`;
 }
@@ -554,9 +573,9 @@ function summaryText(design) {
   const branch = design.branch ? headline(design.branch) : null;
   const lines = [
     "Venture Home wire sizing",
-    `Main AC run: ${main.wire}, ${main.ocpd} OCPD, ${emtTrade(design.main)}`,
+    `${FEEDER_RESULT}: ${main.wire}, ${main.ocpd} OCPD, ${emtTrade(design.main)}`,
   ];
-  if (branch) lines.push(`${design.branch.kind === "string" ? "PV string" : "Branch"}: ${branch.wire}, ${branch.ocpd} OCPD, ${emtTrade(design.branch)}`);
+  if (branch) lines.push(`${ROOF_RESULT}: ${branch.wire}, ${branch.ocpd} OCPD, ${emtTrade(design.branch)}`);
   lines.push(`Current ${formatAmps(design.main.imax)} A × 1.25 = ${formatAmps(design.main.required)} A.`);
   lines.push(`Ambient ${formatAmps(design.main.ambientC)}°C, rooftop adder ${design.main.roof.adder}°C, factor ${design.main.ambient.factor}, ${design.main.ccc.count} current-carrying conductors at ${Math.round(design.main.ccc.factor * 100)}%.`);
   return lines.join("\n");

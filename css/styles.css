@@ -234,13 +234,30 @@ th { color: var(--muted); font-size: 0.78rem; letter-spacing: 0.04em; text-trans
 }
 
 .section-kicker {
-  margin: 0 0 6px;
+  margin: 0 0 8px;
   color: #06724d;
   font-size: 0.78rem;
   font-weight: 700;
   letter-spacing: 0.12em;
   text-transform: uppercase;
 }
+.crumb {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 4px 6px;
+  margin: 0 0 14px;
+  color: var(--muted);
+  font-size: 0.82rem;
+}
+.crumb .is-on {
+  background: var(--navy);
+  color: var(--brand);
+  border-radius: 999px;
+  padding: 3px 8px;
+  font-weight: 700;
+}
+.crumb-arrow { color: #b7c7c0; }
 footer.site-foot { color: var(--muted); font-size: 0.85rem; margin-top: 18px; }
 
 @media (min-width: 720px) {

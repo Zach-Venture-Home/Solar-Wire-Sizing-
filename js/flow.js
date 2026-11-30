@@ -6,10 +6,13 @@ import { batteryById, inverterById } from "./data/devices.js";
 
 export const SECTION_LABELS = {
   setup: "System setup",
-  feeder: "Feeder",
-  branch: "Branch circuits & strings",
+  feeder: "Feeder run",
+  branch: "Roof run",
   results: "Results",
 };
+
+export const FEEDER_RESULT = "Feeder run: combiner to interconnection";
+export const ROOF_RESULT = "Roof run: array to combiner";
 
 function step(id, title, section) {
   return { id, title, section, sectionLabel: SECTION_LABELS[section] };
@@ -76,36 +79,36 @@ export function wizardSteps(state) {
     step("edition", "Which code edition should we use?", "setup"),
   );
 
-  if (batteries) list.push(step("circuit", "Which AC run is this?", "feeder"));
-  list.push(step("interconnect", "How does it land on the service?", "feeder"));
-  if (state.interconnection === "load") list.push(step("panel", "What is the panel bus and main?", "feeder"));
+  if (batteries) list.push(step("circuit", "What is on the feeder run?", "feeder"));
+  list.push(step("interconnect", "How does the feeder run land at the interconnection?", "feeder"));
+  if (state.interconnection === "load") list.push(step("panel", "What are the bus and main at the interconnection?", "feeder"));
   list.push(
-    step("material", "Copper or aluminum on the main run?", "feeder"),
-    step("terminal", "What are the breaker and lug terminals rated?", "feeder"),
-    step("insulation", "Which insulation?", "feeder"),
-    step("conduit", "What conduit will you pull?", "feeder"),
-    step("ambient", "What design temperature should we use?", "feeder"),
-    step("roofMain", "Is the main AC conduit on the roof?", "feeder"),
-    step("neutral", "Is there a neutral in the main conduit?", "feeder"),
-    step("shareMain", "What else shares the main conduit?", "feeder"),
-    step("length", "How long is the feeder?", "feeder"),
+    step("material", "Copper or aluminum on the feeder run?", "feeder"),
+    step("terminal", "What are the terminals rated on the feeder run?", "feeder"),
+    step("insulation", "What insulation is on the feeder run?", "feeder"),
+    step("conduit", "What conduit is the feeder run in?", "feeder"),
+    step("ambient", "What is the outdoor design temperature?", "feeder"),
+    step("roofMain", "Is the feeder run on the roof?", "feeder"),
+    step("neutral", "Is a neutral pulled in the feeder run?", "feeder"),
+    step("shareMain", "How many other circuits share the conduit from the combiner to the interconnection?", "feeder"),
+    step("length", "How long is the feeder run?", "feeder"),
   );
 
-  if (enphaseMicro) list.push(step("branches", "How are the branch circuits grouped?", "branch"));
+  if (enphaseMicro) list.push(step("branches", "How are the roof-run branch circuits grouped?", "branch"));
   if (tesla) {
-    list.push(step("isc", "What is the module short-circuit current?", "branch"));
-    list.push(step("parallel", "How many strings are in parallel?", "branch"));
+    list.push(step("isc", "What is the module Isc on the roof run?", "branch"));
+    list.push(step("parallel", "How many strings are paralleled on the roof run?", "branch"));
   }
-  list.push(step(
-    "roofBranch",
-    tesla ? "Are the DC string conduits on the roof?" : "Are the branch conduits on the roof?",
-    "branch",
-  ));
-  if (enphaseMicro) list.push(step("branchesInConduit", "How many branch circuits share this conduit?", "branch"));
-  if (tesla) list.push(step("stringsConduit", "How many strings share the conduit?", "branch"));
+  list.push(step("roofBranch", "Is the roof run on the roof?", "branch"));
+  if (enphaseMicro) {
+    list.push(step("branchesInConduit", "How many branch circuits share the conduit from the roof down to the combiner?", "branch"));
+  }
+  if (tesla) {
+    list.push(step("stringsConduit", "How many strings share the conduit from the roof down to the combiner/inverter?", "branch"));
+  }
   list.push(
-    step("shareBranch", "What else shares the branch or string conduit?", "branch"),
-    step("branchLength", "How long is the branch or string?", "branch"),
+    step("shareBranch", "How many other circuits share the conduit from the roof down to the combiner/inverter?", "branch"),
+    step("branchLength", "How long is the roof run?", "branch"),
     step("results", "Results", "results"),
   );
   return list;
