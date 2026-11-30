@@ -1,8 +1,8 @@
 /**
  * Turn wizard answers into the two sized runs (main AC and string/branch).
  */
-import { batteryById, inverterById, inverterRating } from "./data/devices.js?v=8";
-import { territoryById } from "./data/states.js?v=8";
+import { batteryById, inverterById, inverterRating } from "./data/devices.js?v=9";
+import { territoryById } from "./data/states.js?v=9";
 import {
   buildConduitResult,
   countCcc,
@@ -11,7 +11,7 @@ import {
   sizeRun,
   splitBranches,
   supplySideNote,
-} from "./engine.js?v=8";
+} from "./engine.js?v=9";
 
 export function buildDesign(state) {
   const inverter = inverterById(state.inverterId);
@@ -46,6 +46,8 @@ export function buildDesign(state) {
   if (inverter.note) flags.push({ level: "info", text: inverter.note });
   if (territory?.note) flags.push({ level: "info", text: territory.note });
 
+  const acCoupled = inverter.family === "enphase" && battery?.acCoupled === true;
+  const pwInFeeder = acCoupled && state.batteryCircuitsMain > 0;
   const circuit = state.circuit;
   let mainImax = 0;
   let mainLabel = "Inverter output";
@@ -61,8 +63,9 @@ export function buildDesign(state) {
     circuits: 1,
     conductorsPerCircuit: 2,
     batteryCircuits: circuit === "pv" ? state.batteryCircuitsMain : 0,
+    batteryConductorsPerCircuit: pwInFeeder ? 3 : 2,
     otherCircuits: state.otherCircuitsMain,
-    neutralCarries: state.neutral === "carries",
+    neutralCarries: true,
   });
 
   const main = sizeRun({
@@ -79,17 +82,16 @@ export function buildDesign(state) {
     lengthFt: state.lengthFt,
     voltage: rating.voltage || 240,
     hots: 2,
-    neutralsInRaceway: state.neutral === "none" ? 0 : 1,
+    neutralsInRaceway: 1,
     parallelCircuits: 1,
   });
   main.label = mainLabel;
   main.cccDetail = mainCcc;
   main.kind = "ac";
 
-  const acCoupled = inverter.family === "enphase" && battery?.acCoupled === true;
   let powerwall = null;
   if (acCoupled) {
-    const shared = state.batteryCircuitsMain > 0;
+    const shared = pwInFeeder;
     const pwCcc = shared ? mainCcc.total : 2;
     powerwall = sizeRun({
       imax: batteryRating.amps,
@@ -112,16 +114,21 @@ export function buildDesign(state) {
     powerwall.kind = "powerwall";
     powerwall.sharedConduit = shared;
     powerwall.units = state.batteryCount;
-    powerwall.cccDetail = {
-      total: pwCcc,
-      fromCircuits: 2,
-      fromBattery: 0,
-      fromOther: shared ? mainCcc.fromOther : 0,
-      fromNeutral: 0,
-      circuits: 1,
-      batteryCircuits: 0,
-      otherCircuits: shared ? state.otherCircuitsMain : 0,
-    };
+    powerwall.cccDetail = shared
+      ? mainCcc
+      : {
+        total: 2,
+        fromCircuits: 2,
+        fromBattery: 0,
+        fromOther: 0,
+        fromNeutral: 0,
+        circuits: 1,
+        batteryCircuits: 0,
+        otherCircuits: 0,
+        label: "1–3",
+        factor: 1,
+        applies: false,
+      };
     if (shared && powerwall.chosen && main.chosen) {
       main.conduit = buildSharedFeederConduit(state, main, powerwall);
       powerwall.conduit = {
@@ -309,15 +316,15 @@ function buildBranch(state, inverter, rating, edition, warnings, flags) {
 }
 
 function buildSharedFeederConduit(state, main, powerwall) {
-  const pwWires = 2 * Math.max(1, state.batteryCircuitsMain);
+  const pwCircuits = Math.max(1, state.batteryCircuitsMain);
   return buildConduitResult({
     hots: 2,
-    neutrals: state.neutral === "none" ? 0 : 1,
+    neutrals: 1,
     parallelCircuits: 1,
     phaseArea: main.chosen.conductor.area,
     egcArea: main.egc?.conductor?.area || 0,
     extraWires: [
-      { count: pwWires, area: powerwall.chosen.conductor.area },
+      { count: pwCircuits * 3, area: powerwall.chosen.conductor.area },
       { count: 1, area: powerwall.egc?.conductor?.area || 0 },
     ],
   });

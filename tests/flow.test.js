@@ -28,7 +28,8 @@ describe("wizard steps follow the answers", () => {
     assert.equal(neighborStep(state, "edition", 1), "interconnect");
     assert.equal(neighborStep(state, "interconnect", -1), "edition");
     assert.equal(ids.includes("shareMain"), false);
-    assert.equal(neighborStep(state, "neutral", 1), "length");
+    assert.equal(ids.includes("neutral"), false);
+    assert.equal(neighborStep(state, "roofMain", 1), "length");
   });
 
   it("also skips the AC-run question when the battery count is 0", () => {
@@ -194,12 +195,18 @@ describe("wizard steps follow the answers", () => {
     assert.equal(design.powerwall.units, 2);
     assert.equal(design.loadSide, null);
     assert.equal(design.supply, null);
-    assert.equal(design.main.ccc.count, 4);
+    assert.equal(design.main.cccDetail.total, 6);
+    assert.equal(design.main.cccDetail.fromNeutral, 1);
+    assert.equal(design.powerwall.cccDetail.total, 6);
     assert.equal(design.powerwall.sharedConduit, true);
     assert.equal(design.powerwall.ocpd, 60);
     assert.equal(design.powerwall.conduit.emt.trade, "1");
-    assert.equal(design.powerwall.conduit.emt.vhMinimum, true);
-    assert.equal(design.powerwall.conduit.emt.fillTrade, "3/4");
     assert.ok(design.flags.some((flag) => flag.text.includes("frequency-shift")));
+    const alone = buildDesign({ ...state, batteryCircuitsMain: 0 });
+    assert.equal(alone.main.cccDetail.total, 3);
+    assert.equal(alone.powerwall.cccDetail.total, 2);
+    assert.equal(alone.powerwall.sharedConduit, false);
+    assert.equal(design.branch.cccDetail.total, 2);
+    assert.equal(design.branch.cccDetail.fromNeutral, 0);
   });
 });

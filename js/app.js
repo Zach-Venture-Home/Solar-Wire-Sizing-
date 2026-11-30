@@ -1,9 +1,9 @@
-import { MODULE_NOTE, batteriesFor, inverterById, inverterRating, invertersFor } from "./data/devices.js?v=8";
-import { ROOFTOP_2014 } from "./data/nec.js?v=8";
-import { TERRITORIES, territoryById } from "./data/states.js?v=8";
-import { describeConductor, formatAmps, splitBranches } from "./engine.js?v=8";
-import { FEEDER_RESULT, ROOF_RESULT, fallbackStep, hasBatteries, normalizeWizard, showBatteryInConduit, wizardSteps } from "./flow.js?v=8";
-import { buildDesign, defaultState, headline } from "./job.js?v=8";
+import { MODULE_NOTE, batteriesFor, inverterById, inverterRating, invertersFor } from "./data/devices.js?v=9";
+import { ROOFTOP_2014 } from "./data/nec.js?v=9";
+import { TERRITORIES, territoryById } from "./data/states.js?v=9";
+import { describeConductor, formatAmps, splitBranches } from "./engine.js?v=9";
+import { FEEDER_RESULT, ROOF_RESULT, fallbackStep, hasBatteries, normalizeWizard, showBatteryInConduit, wizardSteps } from "./flow.js?v=9";
+import { buildDesign, defaultState, headline } from "./job.js?v=9";
 
 const state = defaultState();
 state.editionTouched = false;
@@ -297,16 +297,6 @@ function bodyFor(id) {
       ? "Feeder run, from the combiner or inverter to the disconnect and interconnection. "
       : "Roof run, from the array down to the combiner or inverter. ";
     return { help: where + roofHelp(state.edition), html: roofChoices(on, dist, state.edition) };
-  }
-  if (id === "neutral") {
-    return {
-      help: "Feeder run only, combiner to interconnection. A pulled neutral counts for fill. It counts as a current-carrying conductor only if it carries current. The equipment ground never does.",
-      html: `<div class="choices">
-        ${choice("none", "No neutral", "Two hots only. Typical Enphase combiner output and Tesla Solar Inverter output.", state.neutral === "none")}
-        ${choice("pulled", "Neutral is pulled, but carries no current", "It is in the pipe for fill, and it is not in the derating count.", state.neutral === "pulled")}
-        ${choice("carries", "Neutral carries current", "Adds one current-carrying conductor.", state.neutral === "carries")}
-      </div>`,
-    };
   }
   if (id === "shareMain" || id === "shareBranch") {
     const battery = id === "shareMain" ? state.batteryCircuitsMain : state.batteryCircuitsBranch;
@@ -714,7 +704,6 @@ function pick(id) {
   else if (step === "terminal") state.terminal = Number(id);
   else if (step === "insulation") state.insulation = id;
   else if (step === "conduit") state.conduit = id;
-  else if (step === "neutral") state.neutral = id;
   else if (step === "roofMain" || step === "roofBranch") applyRoof(step, id);
   render();
 }

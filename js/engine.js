@@ -16,7 +16,7 @@ import {
   citations,
   conductorById,
   fillPercent,
-} from "./data/nec.js?v=8";
+} from "./data/nec.js?v=9";
 
 const EPS = 1e-6;
 
@@ -111,18 +111,19 @@ export function cccAdjustment(ccc) {
 /**
  * Current-carrying conductor count.
  * Each 240 V branch or DC string pair contributes `conductorsPerCircuit` (normally 2).
- * Neutrals count only when they carry current. EGCs never count.
- * Battery circuits and other circuits in the same raceway are 2-wire pairs unless noted.
+ * The feeder neutral is counted when `neutralCarries` is set. EGCs never count.
+ * Battery circuits in the raceway are 2-wire pairs unless `batteryConductorsPerCircuit` says otherwise.
  */
 export function countCcc({
   circuits = 0,
   conductorsPerCircuit = 2,
   batteryCircuits = 0,
+  batteryConductorsPerCircuit = 2,
   otherCircuits = 0,
   neutralCarries = false,
 }) {
   const fromCircuits = circuits * conductorsPerCircuit;
-  const fromBattery = batteryCircuits * 2;
+  const fromBattery = batteryCircuits * batteryConductorsPerCircuit;
   const fromOther = otherCircuits * 2;
   const fromNeutral = neutralCarries ? 1 : 0;
   const total = fromCircuits + fromBattery + fromOther + fromNeutral;
