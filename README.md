@@ -1,1 +1,149 @@
-# Solar-Wire-Sizing-
+# Venture Home wire sizing
+
+A static, phone-friendly wizard that sizes the AC run and the string or branch conductors for a Venture Home residential solar job. It runs in the browser. There is no server.
+
+It is a design aid for Venture Home designers, electricians, and the engineering team. It is not a substitute for the National Electrical Code, the manufacturer instructions, the authority having jurisdiction, or the plan set.
+
+## Run it locally
+
+The page is an ES module, so open it from a local web server rather than as a file on disk.
+
+```bash
+python3 -m http.server 4173
+```
+
+Then open `http://localhost:4173`.
+
+## Tests
+
+The sizing math is in `js/engine.js` and `js/job.js`. Tests use the Node test runner. No packages are installed.
+
+```bash
+node --test tests/engine.test.js
+```
+
+Covered cases include:
+
+- 51 × IQ8HC at 1.60 A = 81.6 A, × 1.25 = 102 A. 3 AWG copper fails the 75°C check (100 A). 2 AWG copper (115 A at 75°C) on a 110 A device passes.
+- 48 × IQ8HC, 3 AWG copper, 100 A device, 2 current-carrying conductors, 31–35°C, passes.
+- 4 and 6 current-carrying conductors (both 80%), a hotter ambient, and the rooftop adder.
+- Enphase branches fixed at a 20 A 2-pole breaker, with a 10 AWG copper floor.
+- A Tesla PV string at 125% of Isc, then 125% again.
+
+## What the wizard asks
+
+One question per screen, with Back and Next.
+
+1. Enphase or Tesla.
+2. Inverter model, then how many.
+3. Enphase: the tool splits the count into the fewest 20 A branches the data sheet allows, and asks how many of those branches share one conduit.
+4. Tesla: module Isc (you type it; it is not on the inverter sheet), strings in parallel, and how many strings share the conduit.
+5. Batteries, if any.
+6. State, which suggests the NEC edition and a design temperature. Both can be changed.
+7. Which AC run, supply-side or load-side, copper or aluminum, terminal rating, insulation, and conduit.
+8. Design temperature, whether each conduit is on the roof and how close, neutral, and any other circuits in the pipe.
+9. Optional one-way length for voltage drop.
+
+EMT is the default conduit. The results headline always shows the EMT size. PVC Schedule 40, PVC Schedule 80, RMC, and LFMC are optional.
+
+## Results
+
+The top of the results screen is the three answers for the main AC run, then the same three for the branch or string:
+
+- wire size
+- overcurrent device
+- EMT trade size
+
+Under that is the derating breakdown (ambient factor, rooftop adder, current-carrying conductor count, adjustment factor, and the resulting ampacity), both checks, the equipment ground, fill, the 120% rule or the supply-side note, and the data-sheet citation for each current. Copy and print are on the results screen.
+
+## How a conductor is chosen
+
+For an inverter or battery output, the maximum current is the sum of the continuous AC output currents.
+
+For a Tesla PV string, the maximum current is 125% of module Isc times the number of strings in parallel (690.8(A)). The terminal check and the overcurrent device use 125% of that current again (690.8(B)).
+
+Then, for every run:
+
+1. Required ampacity for the terminals is 125% of the maximum current (690.8(B), 705.28 on 2020 and later, 705.60 on 2014 and 2017). The overcurrent device is the next standard size at or above that value (240.6(A)), unless the run is an Enphase branch.
+2. Termination check (110.14(C)): the 75°C column, or the 60°C column if you chose 60°C terminals, with no derating, must be at least the 125% current.
+3. Along the run, start in the 90°C column for THWN-2 or XHHW-2.
+   - Ambient correction from the 30°C table: 310.15(B)(1) on 2020 and later, 310.15(B)(2)(a) on 2014 and 2017. The temperature starts at the state design value (a rounded ASHRAE 2% cooling temperature) and can be overridden.
+   - Rooftop adder, applied before the correction factor is chosen. 2014 uses the distance table in 310.15(B)(3)(c). 2017 uses 310.15(B)(3)(c), and 2020, 2023, and 2026 use 310.15(B)(2): add 33°C when the bottom of the raceway is less than 7/8 in. above the roof. XHHW-2 is exempt.
+   - More than three current-carrying conductors: 310.15(C)(1) on 2020 and later, 310.15(B)(3)(a) on 2014 and 2017. The count is automatic: 2 per Enphase branch or DC string in the conduit, 2 per battery or Powerwall circuit in the conduit, 2 per other circuit you enter. A neutral counts only if it carries current. The equipment ground does not count. A raceway of 24 in. or less does not take this adjustment.
+4. The derated ampacity must cover the maximum current, and the overcurrent device must protect it. Next-size-up (240.4(B)) is allowed only when the ampacity falls between two standard sizes and the device is 800 A or less. 240.4(D) still caps 14, 12, and 10 AWG.
+5. The smallest conductor that passes both checks is used. A supply-side connection on 2020 and later is then raised to at least 6 AWG copper or 4 AWG aluminum (705.11(B)) if the math allowed something smaller.
+
+Enphase branch circuits are fixed at a 20 A 2-pole breaker. That is a Venture Home standard. The branch is still checked against the data sheet maximum for a 20 A circuit (for example, IQ8HC is 10 at 240 V and 9 at 208 V). Going past that maximum shows a warning. Branch and string copper is never smaller than 10 AWG, even when the code math would allow 12 or 14 AWG. That floor is a company standard, not an NEC rule. The wire is raised above 10 AWG only when the checks require it.
+
+The equipment ground is Table 250.122 from the overcurrent device, increased when the ungrounded conductors are increased in size, and not larger than those conductors. Conduit fill is Chapter 9, Tables 1, 4, and 5, with one equipment ground in the pipe. Load-side connections show the backfeed breaker allowed by the 120% rule (705.12). Supply-side length notes follow the edition: 705.31 within 10 ft on 2014 and 2017; no explicit length limit on 2023; 10 ft inside a dwelling on 2020 and 2026.
+
+Voltage drop is informational. It uses the operating current, K = 12.9 for copper and 21.2 for aluminum, and the one-way length you enter.
+
+## Device currents
+
+Currents are the maximum continuous output current from the data sheets in the project notes. They are stored in `js/data/devices.js` with the document id and date.
+
+| Device | 240 V current | Per 20 A branch | Document |
+|---|---|---|---|
+| IQ8 | 1.0 A | 16 | DSH-00207-7.0, July 2026 |
+| IQ8+ | 1.23 A | 13 | DSH-00207-7.0, July 2026 |
+| IQ8M | 1.35 A | 11 | DSH-00243-3.0, December 2024 |
+| IQ8A | 1.45 A | 11 | DSH-00243-3.0, December 2024 |
+| IQ8AC | 1.45 A (1.66 A at 208 V) | 11 (9 at 208 V) | DSH-00046-6.0, August 25, 2025 |
+| IQ8MC | 1.33 A (1.49 A at 208 V) | 12 (10 at 208 V) | DSH-00049-7.0, July 20, 2026 |
+| IQ8H-240 | 1.58 A | 10 | DSH-00241-4.0, August 27, 2025 |
+| IQ8H-208 | 1.73 A at 208 V | 9 | DSH-00242-4.0, August 2025 |
+| IQ8HC | 1.60 A (1.73 A at 208 V) | 10 (9 at 208 V) | DSH-00047-10.0, July 30, 2026 |
+| IQ8X | 1.60 A (1.73 A at 208 V) | 10 (9 at 208 V) | DSH-00185-8.0, July 24, 2026 |
+| IQ8P | 1.98 A | 8 | DSH-00058-4.0, October 27, 2025 |
+| IQ9N | 1.78 A (1.95 A at 208 V) | 9 (8 at 208 V) | DSH-00799-1.0, December 1, 2025 |
+| IQ9N-HPB | 1.83 A (2.0 A at 208 V) | 8 | DSH-00911-1.0, January 12, 2026 |
+| IQ Battery 5P | 16 A | 1 | DSH-00010-11.0, May 6, 2025 |
+| IQ Battery 10C | 29.5 A | — | DSH-00565-10.0, July 22, 2026 |
+| Tesla Solar Inverter | 32 / 24 / 21 / 16 A | — | Datasheet, October 25, 2024 |
+| Powerwall 3 | 48 A default | — | Datasheet, 2024 issue in the project file |
+
+The older Venture Home cheat sheet used 1.58 A for the IQ8HC. The July 2026 IQ8HC sheet is 1.60 A. This tool uses 1.60 A. 1.58 A is the IQ8H-240.
+
+Module power, Isc, and voltage windows shown in the wizard are the limits printed on those same sheets.
+
+## Values to treat carefully
+
+These are called out in the results when they apply.
+
+- Powerwall 3 configurable outputs of 24 A, 31.7 A, 41.7 A, and the 64 A off-grid setting are in the Powerwall 3 System Design Guide (rev 1.16, November 16, 2026), Table 1. The attached datasheet page lists a single maximum continuous current of 48 A. The 64 A setting is off-grid only and still requires an 80 A breaker and conductors sized for 64 A.
+- The attached 2024 Powerwall 3 datasheet lists MPPT voltage 150–480 V DC, 13 A Imp, and 15 A Isc per MPPT (26 A / 30 A jumpered). The design guide uses a 60–550 V string check and mentions units labeled 15 A Imp. Those two documents do not match. String limits in the tool follow the attached datasheet, and the screen says so.
+- A Powerwall 3 Expansion has no inverter and adds no AC current. That is from the System Design Guide. The attached 2024 datasheet extract does not include the Expansion.
+- IQ Battery 3, 10, 3T, 10T, 10CS, and G5 are not in the attached data sheets, so they are not in the picker.
+- Module Isc for a Tesla string is whatever you type. It is not invented from the inverter sheet.
+- Design temperatures are rounded ASHRAE 2% cooling values for one station in each territory (about 33–35°C for the New Jersey, Pennsylvania, Maryland, and similar offices, cooler in Maine and New Hampshire). Change the number for the site.
+- Maryland does not have one statewide NEC edition. The tool starts at the 2020 NEC and tells you to match the county. New York City is the 2025 NYC Electrical Code, based on the 2020 NEC with local amendments.
+- LFMC fill is only tabulated here through 2 in. A larger LFMC size has to be taken from Chapter 9, Table 4.
+- Territory editions are a late-2026 snapshot: PA 2020, NY 2023, NYC 2020, MA 2026 (527 CMR 12), OH 2023, CT 2020, RI 2023, ME 2026, NH 2023, NJ 2023, DE 2023, MD default 2020, DC 2014.
+
+## Deploy to GitHub Pages
+
+`.github/workflows/pages.yml` publishes the repository root with GitHub Actions when `main` is pushed.
+
+One-time setup in the repository settings: Pages → Build and deployment → Source: GitHub Actions.
+
+The site URL will look like `https://<user>.github.io/Solar-Wire-Sizing-/`. Paths in the page are relative, so the project-site prefix works.
+
+`.github/workflows/test.yml` runs the unit tests on every push and pull request.
+
+## Layout
+
+```
+index.html          wizard page
+css/styles.css      Venture Home colors and type
+js/app.js           screens
+js/engine.js        two-check sizing
+js/job.js           turns answers into the two runs
+js/data/devices.js  nameplate currents and limits
+js/data/nec.js      ampacity, correction, fill numbers
+js/data/states.js   territory edition and design temperature
+assets/             wordmark
+tests/engine.test.js
+```
+
+Code sections are cited by number. The data files hold the numeric table values the math needs, not the code text.
