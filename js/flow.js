@@ -2,7 +2,7 @@
  * Which wizard screens apply, in section order:
  * system setup, then the feeder, then branch circuits and strings, then results.
  */
-import { batteryById, inverterById } from "./data/devices.js";
+import { batteryById, inverterById } from "./data/devices.js?v=6";
 
 export const SECTION_LABELS = {
   setup: "System setup",
@@ -90,7 +90,11 @@ export function wizardSteps(state) {
     step("ambient", "What is the outdoor design temperature?", "feeder"),
     step("roofMain", "Is the feeder run on the roof?", "feeder"),
     step("neutral", "Is a neutral pulled in the feeder run?", "feeder"),
-    step("shareMain", "How many other circuits share the conduit from the combiner to the interconnection?", "feeder"),
+  );
+  if (batteries) {
+    list.push(step("shareMain", "How many other circuits share the conduit from the combiner to the interconnection?", "feeder"));
+  }
+  list.push(
     step("length", "How long is the feeder run?", "feeder"),
   );
 

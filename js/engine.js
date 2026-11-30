@@ -16,7 +16,7 @@ import {
   citations,
   conductorById,
   fillPercent,
-} from "./data/nec.js";
+} from "./data/nec.js?v=6";
 
 const EPS = 1e-6;
 

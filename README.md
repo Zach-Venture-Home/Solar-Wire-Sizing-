@@ -19,7 +19,7 @@ Then open `http://localhost:4173`.
 The sizing math is in `js/engine.js` and `js/job.js`. Tests use the Node test runner. No packages are installed.
 
 ```bash
-node --test tests/*.test.js
+node --import ./tests/register-hook.js --test tests/*.test.js
 ```
 
 Covered cases include:

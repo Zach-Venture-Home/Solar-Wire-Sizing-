@@ -1,9 +1,9 @@
-import { MODULE_NOTE, batteriesFor, inverterById, inverterRating, invertersFor } from "./data/devices.js";
-import { ROOFTOP_2014 } from "./data/nec.js";
-import { TERRITORIES, territoryById } from "./data/states.js";
-import { describeConductor, formatAmps, splitBranches } from "./engine.js";
-import { FEEDER_RESULT, ROOF_RESULT, fallbackStep, normalizeWizard, showBatteryInConduit, wizardSteps } from "./flow.js";
-import { buildDesign, defaultState, headline } from "./job.js";
+import { MODULE_NOTE, batteriesFor, inverterById, inverterRating, invertersFor } from "./data/devices.js?v=6";
+import { ROOFTOP_2014 } from "./data/nec.js?v=6";
+import { TERRITORIES, territoryById } from "./data/states.js?v=6";
+import { describeConductor, formatAmps, splitBranches } from "./engine.js?v=6";
+import { FEEDER_RESULT, ROOF_RESULT, fallbackStep, hasBatteries, normalizeWizard, showBatteryInConduit, wizardSteps } from "./flow.js?v=6";
+import { buildDesign, defaultState, headline } from "./job.js?v=6";
 
 const state = defaultState();
 state.editionTouched = false;
@@ -260,7 +260,8 @@ function bodyFor(id) {
     return {
       help: "Conduit for the feeder run, from the combiner or inverter to the disconnect and interconnection. Results always show the EMT size too.",
       html: `<div class="choices">${choice("emt", "EMT", "Venture Home default. This is the size on the results headline.", state.conduit === "emt")}</div>
-        <details class="advanced" ${state.conduit !== "emt" ? "open" : ""}><summary>Other conduit types</summary><div class="choices">${advanced}</div></details>`,
+        <details class="advanced" ${state.conduit !== "emt" ? "open" : ""}><summary>Other conduit types</summary><div class="choices">${advanced}</div></details>
+        ${hasBatteries(state) ? "" : stepper("mainOther", state.otherCircuitsMain, "Other circuits sharing the feeder run conduit (combiner/inverter to interconnection)")}`,
     };
   }
   if (id === "ambient") {

@@ -27,6 +27,8 @@ describe("wizard steps follow the answers", () => {
     assert.equal(state.batteryCircuitsBranch, 0);
     assert.equal(neighborStep(state, "edition", 1), "interconnect");
     assert.equal(neighborStep(state, "interconnect", -1), "edition");
+    assert.equal(ids.includes("shareMain"), false);
+    assert.equal(neighborStep(state, "neutral", 1), "length");
   });
 
   it("also skips the AC-run question when the battery count is 0", () => {
@@ -120,8 +122,44 @@ describe("wizard steps follow the answers", () => {
     assert.ok(ids.indexOf("shareBranch") < ids.indexOf("branchLength"));
     assert.equal(ids.includes("branches"), false);
     assert.equal(wizardSteps(state).find((item) => item.id === "isc").sectionLabel, "Roof run");
-    assert.equal(wizardSteps(state).find((item) => item.id === "shareMain").sectionLabel, "Feeder run");
-    const vague = wizardSteps(state).filter((item) => /this conduit/i.test(item.title));
+    assert.equal(stepIds(state).includes("shareMain"), false);
+    const vague = wizardSteps(state).filter((item) => /this conduit|main conduit/i.test(item.title));
     assert.deepEqual(vague.map((item) => item.id), []);
+  });
+
+  it("hides every battery step on Enphase and Tesla when no battery is selected", () => {
+    const paths = [
+      enphase({ wantsBattery: false, batteryCount: 0 }),
+      enphase({ system: "tesla", inverterId: "tsi", outputId: "7.6", wantsBattery: false, batteryCount: 0 }),
+      enphase({ system: "tesla", inverterId: "pw3", outputId: "48", wantsBattery: false, batteryCount: 0 }),
+    ];
+    for (const state of paths) {
+      const steps = wizardSteps(state);
+      const after = steps.slice(steps.findIndex((item) => item.id === "battery") + 1);
+      assert.equal(steps.some((item) => item.id === "shareMain"), false, state.inverterId);
+      assert.equal(steps.some((item) => item.id === "circuit"), false, state.inverterId);
+      assert.equal(steps.some((item) => ["batteryModel", "batteryCount", "batteryOutput"].includes(item.id)), false);
+      assert.ok(after.every((item) => !/battery|powerwall/i.test(item.title)), state.inverterId);
+      assert.ok(steps.every((item) => !/this conduit|main conduit/i.test(item.title)));
+    }
+  });
+
+  it("keeps the feeder share step when a battery is selected, including Powerwall 3", () => {
+    const enphaseBattery = enphase({ wantsBattery: true, batteryCount: 1, batteryId: "iq5p" });
+    assert.equal(stepIds(enphaseBattery).includes("shareMain"), true);
+    const teslaBattery = enphase({
+      system: "tesla",
+      inverterId: "tsi",
+      outputId: "7.6",
+      wantsBattery: true,
+      batteryCount: 1,
+      batteryId: "pw3bat",
+    });
+    const ids = stepIds(teslaBattery);
+    assert.equal(ids.includes("shareMain"), true);
+    assert.equal(ids.includes("batteryOutput"), true);
+    assert.equal(ids.includes("circuit"), true);
+    assert.ok(wizardSteps(teslaBattery).every((item) => !/this conduit|main conduit/i.test(item.title)));
+    assert.equal(wizardSteps(enphaseBattery).find((item) => item.id === "shareMain").sectionLabel, "Feeder run");
   });
 });
