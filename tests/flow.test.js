@@ -1,0 +1,124 @@
+import assert from "node:assert/strict";
+import { describe, it } from "node:test";
+import { fallbackStep, neighborStep, normalizeWizard, stepIds, wizardSteps } from "../js/flow.js";
+import { defaultState } from "../js/job.js";
+
+function enphase(extra = {}) {
+  return {
+    ...defaultState(),
+    system: "enphase",
+    inverterId: "iq8hc",
+    inverterCount: 10,
+    ...extra,
+  };
+}
+
+describe("wizard steps follow the answers", () => {
+  it("skips the AC-run question when there are no batteries and defaults to inverter output", () => {
+    const state = enphase({ wantsBattery: false, batteryCount: 0, circuit: "combined" });
+    normalizeWizard(state);
+    const ids = stepIds(state);
+    assert.equal(ids.includes("circuit"), false);
+    assert.equal(ids.includes("batteryModel"), false);
+    assert.equal(ids.includes("batteryCount"), false);
+    assert.equal(ids.includes("batteryOutput"), false);
+    assert.equal(state.circuit, "pv");
+    assert.equal(state.batteryCircuitsMain, 0);
+    assert.equal(state.batteryCircuitsBranch, 0);
+    assert.equal(neighborStep(state, "edition", 1), "interconnect");
+    assert.equal(neighborStep(state, "interconnect", -1), "edition");
+  });
+
+  it("also skips the AC-run question when the battery count is 0", () => {
+    const state = enphase({ wantsBattery: true, batteryCount: 0, batteryId: "iq5p", circuit: "battery" });
+    normalizeWizard(state);
+    assert.equal(stepIds(state).includes("circuit"), false);
+    assert.equal(state.circuit, "pv");
+  });
+
+  it("keeps the AC-run question, and Back returns to it, when batteries are selected", () => {
+    const state = enphase({ wantsBattery: true, batteryCount: 2, batteryId: "iq5p" });
+    const ids = stepIds(state);
+    assert.equal(ids.includes("circuit"), true);
+    assert.equal(ids.includes("batteryOutput"), false);
+    assert.equal(neighborStep(state, "edition", 1), "circuit");
+    assert.equal(neighborStep(state, "circuit", 1), "interconnect");
+    assert.equal(neighborStep(state, "interconnect", -1), "circuit");
+  });
+
+  it("asks for a Powerwall output only when the battery is a Powerwall 3", () => {
+    const withPowerwall = enphase({
+      system: "tesla",
+      inverterId: "tsi",
+      outputId: "7.6",
+      wantsBattery: true,
+      batteryCount: 1,
+      batteryId: "pw3bat",
+    });
+    assert.equal(stepIds(withPowerwall).includes("batteryOutput"), true);
+    assert.equal(stepIds(withPowerwall).includes("output"), true);
+    assert.equal(stepIds(withPowerwall).includes("branches"), false);
+    assert.equal(stepIds(withPowerwall).includes("isc"), true);
+
+    const expansion = enphase({
+      system: "tesla",
+      inverterId: "pw3",
+      outputId: "48",
+      wantsBattery: true,
+      batteryCount: 1,
+      batteryId: "pw3exp",
+    });
+    const expansionIds = stepIds(expansion);
+    assert.equal(expansionIds.includes("output"), true);
+    assert.equal(expansionIds.includes("batteryOutput"), false);
+    assert.equal(expansionIds.includes("circuit"), true);
+  });
+
+  it("asks for the panel bus only on a load-side connection", () => {
+    const load = enphase({ wantsBattery: false, interconnection: "load" });
+    const supply = enphase({ wantsBattery: false, interconnection: "supply" });
+    assert.equal(stepIds(load).includes("panel"), true);
+    assert.equal(stepIds(supply).includes("panel"), false);
+    assert.equal(neighborStep(supply, "interconnect", 1), "material");
+  });
+
+  it("lands Back on the previous remaining step when the AC-run screen is removed", () => {
+    const state = enphase({ wantsBattery: false, batteryCount: 0 });
+    assert.equal(fallbackStep(state, "circuit"), "edition");
+  });
+
+  it("finishes system setup, then the feeder, then branch circuits", () => {
+    const state = enphase({ wantsBattery: false });
+    const steps = wizardSteps(state);
+    const ids = steps.map((item) => item.id);
+    const sectionOf = (id) => steps.find((item) => item.id === id).section;
+    assert.equal(sectionOf("edition"), "setup");
+    assert.equal(sectionOf("interconnect"), "feeder");
+    assert.equal(sectionOf("length"), "feeder");
+    assert.equal(sectionOf("branches"), "branch");
+    assert.equal(sectionOf("roofBranch"), "branch");
+    assert.equal(sectionOf("branchesInConduit"), "branch");
+    assert.equal(sectionOf("branchLength"), "branch");
+    assert.equal(sectionOf("results"), "results");
+    assert.ok(ids.indexOf("edition") < ids.indexOf("interconnect"));
+    assert.ok(ids.indexOf("length") < ids.indexOf("branches"));
+    assert.ok(ids.indexOf("roofMain") < ids.indexOf("roofBranch"));
+    assert.ok(ids.indexOf("branches") < ids.indexOf("branchesInConduit"));
+    assert.equal(ids.at(-1), "results");
+    assert.equal(ids.includes("circuit"), false);
+    assert.equal(ids.includes("isc"), false);
+  });
+
+  it("puts Tesla string questions in the branch section, after the feeder", () => {
+    const state = enphase({ system: "tesla", inverterId: "tsi", wantsBattery: false });
+    const ids = stepIds(state);
+    assert.ok(ids.indexOf("length") < ids.indexOf("isc"));
+    assert.ok(ids.indexOf("isc") < ids.indexOf("parallel"));
+    assert.ok(ids.indexOf("parallel") < ids.indexOf("roofBranch"));
+    assert.ok(ids.indexOf("roofBranch") < ids.indexOf("stringsConduit"));
+    assert.ok(ids.indexOf("stringsConduit") < ids.indexOf("shareBranch"));
+    assert.ok(ids.indexOf("shareBranch") < ids.indexOf("branchLength"));
+    assert.equal(ids.includes("branches"), false);
+    assert.equal(wizardSteps(state).find((item) => item.id === "isc").sectionLabel, "Branch circuits & strings");
+  });
+});

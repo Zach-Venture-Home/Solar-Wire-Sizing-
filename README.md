@@ -19,7 +19,7 @@ Then open `http://localhost:4173`.
 The sizing math is in `js/engine.js` and `js/job.js`. Tests use the Node test runner. No packages are installed.
 
 ```bash
-node --test tests/engine.test.js
+node --test tests/*.test.js
 ```
 
 Covered cases include:
@@ -32,17 +32,12 @@ Covered cases include:
 
 ## What the wizard asks
 
-One question per screen, with Back and Next.
+One question per screen, with Back and Next. The progress bar names the section.
 
-1. Enphase or Tesla.
-2. Inverter model, then how many.
-3. Enphase: the tool splits the count into the fewest 20 A branches the data sheet allows, and asks how many of those branches share one conduit.
-4. Tesla: module Isc (you type it; it is not on the inverter sheet), strings in parallel, and how many strings share the conduit.
-5. Batteries, if any.
-6. State, which suggests the NEC edition and a design temperature. Both can be changed.
-7. Which AC run, supply-side or load-side, copper or aluminum, terminal rating, insulation, and conduit.
-8. Design temperature, whether each conduit is on the roof and how close, neutral, and any other circuits in the pipe.
-9. Optional one-way length for voltage drop.
+1. **System setup.** Enphase or Tesla, the inverter and how many, batteries (model and count only if you add them), state, and the NEC edition. The state suggests the edition and a design temperature. Both can be changed.
+2. **Feeder.** The main AC run, in one block: which run (only if there are batteries; otherwise it is the inverter output and that screen is skipped), supply-side or load-side, conductor, terminals, insulation, conduit, design temperature, whether the feeder is on the roof, neutral, other circuits in that conduit, and an optional feeder length.
+3. **Branch circuits and strings.** After the feeder: Enphase branch grouping, or Tesla module Isc and strings in parallel, then whether that conduit is on the roof, how many of those circuits share it, anything else in the pipe, and an optional length.
+4. **Results.**
 
 EMT is the default conduit. The results headline always shows the EMT size. PVC Schedule 40, PVC Schedule 80, RMC, and LFMC are optional.
 

@@ -233,12 +233,13 @@ th { color: var(--muted); font-size: 0.78rem; letter-spacing: 0.04em; text-trans
   cursor: pointer;
 }
 
-.disclaimer {
-  background: var(--note);
-  border: 1px solid var(--note-line);
-  border-radius: 14px;
-  padding: 14px;
-  margin-top: 18px;
+.section-kicker {
+  margin: 0 0 6px;
+  color: #06724d;
+  font-size: 0.78rem;
+  font-weight: 700;
+  letter-spacing: 0.12em;
+  text-transform: uppercase;
 }
 footer.site-foot { color: var(--muted); font-size: 0.85rem; margin-top: 18px; }
 

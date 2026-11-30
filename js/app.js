@@ -2,6 +2,7 @@ import { MODULE_NOTE, batteriesFor, inverterById, inverterRating, invertersFor }
 import { ROOFTOP_2014 } from "./data/nec.js";
 import { TERRITORIES, territoryById } from "./data/states.js";
 import { describeConductor, formatAmps, splitBranches } from "./engine.js";
+import { fallbackStep, normalizeWizard, showBatteryInConduit, wizardSteps } from "./flow.js";
 import { buildDesign, defaultState, headline } from "./job.js";
 
 const state = defaultState();
@@ -24,57 +25,14 @@ function esc(value) {
 }
 
 function steps() {
-  const inv = inverterById(state.inverterId);
-  const list = [
-    { id: "system", title: "What system is this?" },
-    { id: "inverter", title: "Which inverter?" },
-  ];
-  if (inv?.outputs) list.push({ id: "output", title: "Which output setting?" });
-  list.push({
-    id: "count",
-    title: inv?.role === "micro" ? "How many microinverters?" : "How many of these inverters?",
-  });
-  if (inv?.family === "enphase" && inv?.role === "micro") {
-    list.push({ id: "branches", title: "How are the branch circuits grouped?" });
-  }
-  if (inv?.family === "tesla") {
-    list.push({ id: "isc", title: "What is the module short-circuit current?" });
-    list.push({ id: "parallel", title: "How many strings are in parallel?" });
-    list.push({ id: "stringsConduit", title: "How many strings share the conduit?" });
-  }
-  list.push({ id: "battery", title: "Are you adding batteries?" });
-  if (state.wantsBattery) {
-    list.push({ id: "batteryModel", title: "Which battery?" });
-    list.push({ id: "batteryCount", title: "How many batteries?" });
-    if (state.batteryId === "pw3bat") list.push({ id: "batteryOutput", title: "Which Powerwall output?" });
-  }
-  list.push(
-    { id: "territory", title: "Where is the project?" },
-    { id: "edition", title: "Which code edition should we use?" },
-    { id: "circuit", title: "Which AC run is this?" },
-    { id: "interconnect", title: "How does it land on the service?" },
-  );
-  if (state.interconnection === "load") list.push({ id: "panel", title: "What is the panel bus and main?" });
-  list.push(
-    { id: "material", title: "Copper or aluminum on the main run?" },
-    { id: "terminal", title: "What are the breaker and lug terminals rated?" },
-    { id: "insulation", title: "Which insulation?" },
-    { id: "conduit", title: "What conduit will you pull?" },
-    { id: "ambient", title: "What design temperature should we use?" },
-    { id: "roofMain", title: "Is the main AC conduit on the roof?" },
-    { id: "roofBranch", title: inv?.family === "tesla" ? "Are the DC string conduits on the roof?" : "Are the branch conduits on the roof?" },
-    { id: "neutral", title: "Is there a neutral in the main conduit?" },
-    { id: "shareMain", title: "What else shares the main conduit?" },
-    { id: "shareBranch", title: "What else shares the branch or string conduit?" },
-    { id: "length", title: "Want a voltage-drop check?" },
-    { id: "results", title: "Results" },
-  );
-  return list;
+  normalizeWizard(state);
+  return wizardSteps(state);
 }
 
 function listNow() {
+  const missing = stepId;
   const list = steps();
-  if (!list.some((step) => step.id === stepId)) stepId = list[0].id;
+  if (!list.some((step) => step.id === stepId)) stepId = fallbackStep(state, missing);
   return list;
 }
 
@@ -100,6 +58,7 @@ function valid(id) {
     case "panel": return state.bus > 0 && state.mainBreaker > 0;
     case "ambient": return Number.isFinite(state.ambientC) && state.ambientC >= -10 && state.ambientC <= 60;
     case "length": return state.lengthFt == null || state.lengthFt >= 0;
+    case "branchLength": return (state.branchLengthFt == null || state.branchLengthFt >= 0) && (state.stringVoltage == null || state.stringVoltage > 0);
     default: return true;
   }
 }
@@ -169,7 +128,6 @@ function bodyFor(id) {
     const max = rating?.maxPer20A || 1;
     const per = state.microsPerBranch || Math.min(max, state.inverterCount);
     const layout = splitBranches(state.inverterCount, per);
-    const inConduit = state.branchesInConduit || layout.branches;
     const warn = per > max
       ? `<div class="callout warn"><strong>Over the data sheet limit.</strong>${esc(per)} units is more than the ${esc(max)} allowed on a 20 A branch at ${esc(rating.voltage)} V (${esc(inv.doc)}).</div>`
       : "";
@@ -178,9 +136,17 @@ function bodyFor(id) {
       html: `${warn}
         <div class="callout info"><strong>${esc(layout.branches)} branch circuits.</strong>
         Full branches carry ${esc(layout.fullest)} micros. ${layout.lastCount === layout.fullest ? "Every branch is full." : `The last branch carries ${esc(layout.lastCount)}.`}</div>
-        ${stepper("microsPerBranch", per, "Micros on the fullest branch")}
-        ${stepper("branchesInConduit", Math.min(inConduit, layout.branches), "Branch circuits in this one conduit")}
-        <p class="hint">Each 240 V branch in the conduit counts as 2 current-carrying conductors. If each branch has its own conduit, set this to 1. The equipment ground is not counted.</p>`,
+        ${stepper("microsPerBranch", per, "Micros on the fullest branch")}`,
+    };
+  }
+  if (id === "branchesInConduit") {
+    const max = rating?.maxPer20A || 1;
+    const per = state.microsPerBranch || Math.min(max, state.inverterCount);
+    const layout = splitBranches(state.inverterCount, per);
+    const inConduit = state.branchesInConduit || layout.branches;
+    return {
+      help: "Each 240 V branch in the conduit counts as 2 current-carrying conductors. If each branch has its own conduit, set this to 1. The equipment ground is not counted.",
+      html: stepper("branchesInConduit", Math.min(inConduit, layout.branches), `Branch circuits in this conduit (of ${layout.branches})`),
     };
   }
   if (id === "isc") {
@@ -324,18 +290,26 @@ function bodyFor(id) {
     const battery = id === "shareMain" ? state.batteryCircuitsMain : state.batteryCircuitsBranch;
     const other = id === "shareMain" ? state.otherCircuitsMain : state.otherCircuitsBranch;
     const which = id === "shareMain" ? "main" : "branch";
+    const askBattery = showBatteryInConduit(state, id);
     return {
-      help: "Every extra 240 V circuit in this pipe adds 2 current-carrying conductors. Leave these at 0 if nothing else is in the conduit. Do not count a circuit that is already the run you are sizing.",
-      html: `${stepper(which + "Battery", battery, "Battery or Powerwall circuits in this conduit")}
+      help: askBattery
+        ? "Every extra 240 V circuit in this pipe adds 2 current-carrying conductors. Leave these at 0 if nothing else is in the conduit. Do not count a circuit that is already the run you are sizing."
+        : "Every other 240 V circuit in this pipe adds 2 current-carrying conductors. Leave this at 0 if the pipe holds only the run you are sizing.",
+      html: `${askBattery ? stepper(which + "Battery", battery, "Battery or Powerwall circuits in this conduit") : ""}
         ${stepper(which + "Other", other, "Any other circuits in this conduit")}`,
     };
   }
   if (id === "length") {
     return {
-      help: "Leave these blank to skip voltage drop. A one-way length is enough. We use the operating current, not the 125% figure. For a DC string, also enter the string voltage or the drop is skipped.",
-      html: `<div class="field"><label for="lengthFt">Main run, one-way feet</label><input id="lengthFt" inputmode="decimal" placeholder="optional" value="${esc(state.lengthFt ?? "")}"></div>
-        <div class="field"><label for="branchLengthFt">Branch or string, one-way feet</label><input id="branchLengthFt" inputmode="decimal" placeholder="optional" value="${esc(state.branchLengthFt ?? "")}"></div>
-        ${inv?.family === "tesla" ? `<div class="field"><label for="stringVoltage">String operating voltage</label><input id="stringVoltage" inputmode="decimal" placeholder="optional" value="${esc(state.stringVoltage ?? "")}"></div>` : ""}`,
+      help: "Optional. One-way length of the feeder. Leave it blank to skip voltage drop. The check uses the operating current, not the 125% figure.",
+      html: `<div class="field"><label for="lengthFt">Feeder, one-way feet</label><input id="lengthFt" inputmode="decimal" placeholder="optional" value="${esc(state.lengthFt ?? "")}"></div>`,
+    };
+  }
+  if (id === "branchLength") {
+    return {
+      help: "Optional. Leave it blank to skip voltage drop on the branch or string.",
+      html: `<div class="field"><label for="branchLengthFt">Branch or string, one-way feet</label><input id="branchLengthFt" inputmode="decimal" placeholder="optional" value="${esc(state.branchLengthFt ?? "")}"></div>
+        ${inv?.family === "tesla" ? `<div class="field"><label for="stringVoltage">String operating voltage</label><input id="stringVoltage" inputmode="decimal" placeholder="optional, needed for a DC drop" value="${esc(state.stringVoltage ?? "")}"></div>` : ""}`,
     };
   }
   return { help: "", html: renderResults() };
@@ -403,12 +377,15 @@ function render() {
   const step = list[index];
   const view = bodyFor(step.id);
   const last = index === list.length - 1;
+  const inSection = list.filter((item) => item.section === step.section);
+  const sectionIndex = inSection.findIndex((item) => item.id === step.id) + 1;
   app.innerHTML = `
     <div class="progress-wrap">
-      <div class="progress-meta"><span>Step ${index + 1} of ${list.length}</span><span>${esc(step.id === "results" ? "Done" : "Wire sizing")}</span></div>
+      <div class="progress-meta"><span>${esc(step.sectionLabel)}</span><span>${sectionIndex} of ${inSection.length} in this section · ${index + 1} of ${list.length}</span></div>
       <div class="bar"><span style="width:${Math.round(((index + 1) / list.length) * 100)}%"></span></div>
     </div>
     <section class="panel">
+      <p class="section-kicker">${esc(step.sectionLabel)}</p>
       <h1>${esc(step.title)}</h1>
       ${view.help ? `<p class="help">${esc(view.help)}</p>` : ""}
       ${view.html}
@@ -454,7 +431,6 @@ function renderResults() {
     ${extras(design)}
     <h3 class="section-title">Where the numbers come from</h3>
     ${sources(design)}
-    <div class="disclaimer"><strong>Design aid only.</strong> Verify this result with the authority having jurisdiction and the plan set. This tool does not replace the National Electrical Code, the manufacturer instructions, or the engineered drawings.</div>
     <footer class="site-foot">Venture Home · for designers, electricians, and the engineering team.</footer>`;
 }
 
@@ -583,7 +559,6 @@ function summaryText(design) {
   if (branch) lines.push(`${design.branch.kind === "string" ? "PV string" : "Branch"}: ${branch.wire}, ${branch.ocpd} OCPD, ${emtTrade(design.branch)}`);
   lines.push(`Current ${formatAmps(design.main.imax)} A × 1.25 = ${formatAmps(design.main.required)} A.`);
   lines.push(`Ambient ${formatAmps(design.main.ambientC)}°C, rooftop adder ${design.main.roof.adder}°C, factor ${design.main.ambient.factor}, ${design.main.ccc.count} current-carrying conductors at ${Math.round(design.main.ccc.factor * 100)}%.`);
-  lines.push("Design aid only. Verify with the AHJ and the plan set.");
   return lines.join("\n");
 }
 
@@ -651,6 +626,9 @@ function pick(id) {
     if (!state.wantsBattery) {
       state.batteryId = null;
       state.batteryCount = 0;
+      state.circuit = "pv";
+      state.batteryCircuitsMain = 0;
+      state.batteryCircuitsBranch = 0;
     } else if (!state.batteryCount) state.batteryCount = 1;
   } else if (step === "batteryModel") {
     state.batteryId = id;
