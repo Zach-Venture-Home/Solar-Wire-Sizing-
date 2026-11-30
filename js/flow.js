@@ -2,8 +2,8 @@
  * Which wizard screens apply, in section order:
  * system setup, then the feeder, then branch circuits and strings, then results.
  */
-import { batteryById, inverterById } from "./data/devices.js?v=11";
-import { catalogModule } from "./data/modules.js?v=11";
+import { batteryById, inverterById } from "./data/devices.js?v=12";
+import { catalogModule } from "./data/modules.js?v=12";
 
 export const SECTION_LABELS = {
   setup: "System setup",
@@ -205,9 +205,14 @@ export function wizardSteps(state) {
     list.push(step("isc", "What is the module Isc on the roof run?", "branch"));
   }
   if (roofTesla) {
-    list.push(step("parallel", pw3 ? "How many Powerwall strings are paralleled?" : "How many strings are paralleled on the roof run?", "branch"));
+    list.push(step("parallel", "Each string is its own circuit", "branch"));
   }
-  list.push(step("roofBranch", pw3 && !acModule ? "Is the Powerwall roof run on the roof?" : "Is the roof run on the roof?", "branch"));
+  list.push(step("roofBranch", "How is the roof run conduit routed?", "branch"));
+  if ((state.branchRoute || "surface") === "attic") {
+    list.push(step("roofAttic", "What is the attic temperature?", "branch"));
+  } else {
+    list.push(step("roofHeight", "Conduit raised at least 7/8 in. above the roof?", "branch"));
+  }
   if (roofMicro) {
     list.push(step("branchesInConduit", "How many branch circuits share the conduit from the roof down to the combiner?", "branch"));
   }
@@ -239,7 +244,7 @@ const CANONICAL = [
   "battery", "batteryModel", "batteryCount", "batteryOutput",
   "circuit", "gateway", "interconnect", "panel", "material", "terminal", "insulation",
   "conduit", "ambient", "roofMain", "shareMain", "length", "branches", "isc", "parallel",
-  "roofBranch", "branchesInConduit", "stringsConduit", "shareBranch", "branchLength", "results",
+  "roofBranch", "roofHeight", "roofAttic", "branchesInConduit", "stringsConduit", "shareBranch", "branchLength", "results",
 ];
 
 /** When the screen we were on was just removed, land on the previous one that remains. */

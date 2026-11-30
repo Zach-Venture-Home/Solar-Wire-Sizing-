@@ -1,11 +1,11 @@
-import { MODULE_NOTE, batteriesFor, inverterById, inverterRating, invertersFor } from "./data/devices.js?v=11";
-import { applyModule, defaultModuleForBrand, moduleById, modulesForBrand, pairingWarnings } from "./data/modules.js?v=11";
-import { ROOFTOP_2014 } from "./data/nec.js?v=11";
-import { TERRITORIES, territoryById } from "./data/states.js?v=11";
-import { describeConductor, formatAmps, splitBranches } from "./engine.js?v=11";
-import { FEEDER_RESULT, ROOF_RESULT, fallbackStep, hasBatteries, isPw3System, normalizeWizard, showBatteryInConduit, wizardSteps } from "./flow.js?v=11";
-import { buildDesign, defaultState, headline } from "./job.js?v=11";
-import { belowMinimum, recommend, recommendAc } from "./layout.js?v=11";
+import { MODULE_NOTE, batteriesFor, inverterById, inverterRating, invertersFor } from "./data/devices.js?v=12";
+import { applyModule, defaultModuleForBrand, moduleById, modulesForBrand, pairingWarnings } from "./data/modules.js?v=12";
+import { ROOFTOP_2014 } from "./data/nec.js?v=12";
+import { TERRITORIES, territoryById } from "./data/states.js?v=12";
+import { describeConductor, formatAmps, splitBranches } from "./engine.js?v=12";
+import { FEEDER_RESULT, ROOF_RESULT, fallbackStep, hasBatteries, isPw3System, normalizeWizard, showBatteryInConduit, wizardSteps } from "./flow.js?v=12";
+import { ATTIC_RISE_C, buildDesign, defaultState, headline } from "./job.js?v=12";
+import { belowMinimum, recommend, recommendAc } from "./layout.js?v=12";
 
 const state = defaultState();
 state.editionTouched = false;
@@ -336,8 +336,8 @@ function bodyFor(id) {
   }
   if (id === "parallel") {
     return {
-      help: "Strings tied together before the conduit from the roof down to the inverter. One string per input is the usual case. Paralleling raises the current.",
-      html: stepper("stringsParallel", state.stringsParallel, "Strings in parallel on this circuit"),
+      help: "Each string is its own pair into an MPPT. The wire is sized for one string. Strings that share the conduit are counted for derating and fill, not added into one conductor.",
+      html: `<div class="callout info"><strong>One string, one pair.</strong> A Powerwall or Solar Inverter string lands on its own MPPT. No strings are combined on one wire.</div>`,
     };
   }
   if (id === "stringsConduit") {
@@ -472,13 +472,37 @@ function bodyFor(id) {
         <p class="hint">This temperature is corrected with the ambient table, then the rooftop adder is stacked on top before the factor is chosen.</p>`,
     };
   }
-  if (id === "roofMain" || id === "roofBranch") {
-    const on = id === "roofMain" ? state.mainOnRoof : state.branchOnRoof;
-    const dist = id === "roofMain" ? state.mainRoofIn : state.branchRoofIn;
-    const where = id === "roofMain"
-      ? "Feeder run, from the combiner or inverter to the disconnect and interconnection. "
-      : "Roof run, from the array down to the combiner or inverter. ";
-    return { help: where + roofHelp(state.edition), html: roofChoices(on, dist, state.edition) };
+  if (id === "roofMain") {
+    return {
+      help: "Feeder run, from the combiner or inverter to the disconnect and interconnection. " + roofHelp(state.edition),
+      html: roofChoices(state.mainOnRoof, state.mainRoofIn, state.edition),
+    };
+  }
+  if (id === "roofBranch") {
+    const route = state.branchRoute || "surface";
+    return {
+      help: "Across the roof surface gets the rooftop temperature adder. Through the attic does not.",
+      html: `<div class="choices">${choice("surface", "Across the roof surface (exterior)", "Rooftop adder applies unless the conduit is raised", route === "surface")}
+        ${choice("attic", "Through the attic (interior)", "No rooftop adder. Uses the attic temperature.", route === "attic")}</div>`,
+    };
+  }
+  if (id === "roofHeight") {
+    const raised = state.branchRaised === true;
+    const editionNote = state.edition === 2014
+      ? "No is the usual support, under 7/8 in., and adds 33°C. Yes is at least 7/8 in. up, which the 2014 table still adds 22°C for, until the conduit is more than 3-1/2 in. above the roof. XHHW-2 is exempt."
+      : "No is the usual support, under 7/8 in., and adds 33°C. Yes means the conduit is at least 7/8 in. above the roof and the adder does not apply. XHHW-2 is exempt.";
+    return {
+      help: editionNote,
+      html: `<div class="choices">${choice("no", "No", "Under 7/8 in. The 33°C adder applies.", !raised)}
+        ${choice("yes", "Yes", state.edition === 2014 ? "At least 7/8 in. The 2014 table adds 22°C." : "At least 7/8 in. No rooftop adder.", raised)}</div>`,
+    };
+  }
+  if (id === "roofAttic") {
+    if (!state.branchAtticTouched) state.branchAtticC = Number(state.ambientC) + ATTIC_RISE_C;
+    return {
+      help: `The conduit is inside, so there is no rooftop adder. This starts at the outdoor design temperature plus ${ATTIC_RISE_C}°C.`,
+      html: `<div class="field"><label for="branchAtticC">Attic temperature (°C)</label><input id="branchAtticC" inputmode="decimal" value="${esc(state.branchAtticC)}"></div>`,
+    };
   }
   if (id === "shareMain" || id === "shareBranch") {
     const battery = id === "shareMain" ? state.batteryCircuitsMain : state.batteryCircuitsBranch;
@@ -690,7 +714,9 @@ function resultTitles(design) {
 }
 
 function tiles(head, run) {
-  const ocpdNote = run.fixedOcpd ? "2-pole, Venture Home standard" : "Next standard size at or above 125%";
+  const ocpdNote = run.ocpdNone
+    ? "String direct to MPPT, 690.9(A)"
+    : run.fixedOcpd ? "2-pole, Venture Home standard" : "Next standard size at or above 125%";
   return `<div class="trio">
     <article class="tile"><p class="kicker">Wire</p><p class="big">${esc(head.wire)}</p><p class="small">${esc(run.material === "al" ? "Aluminum" : "Copper")}</p></article>
     <article class="tile"><p class="kicker">OCPD</p><p class="big">${esc(head.ocpd)}</p><p class="small">${esc(ocpdNote)}</p></article>
@@ -720,7 +746,9 @@ function story(run, title) {
   ];
   if (run.chosen) {
     lines.push(`${describeConductor(run.chosen.conductor, run.material)} starts at ${run.chosen.amp90} A in the 90°C column. After correction: ${run.chosen.amp90} × ${run.ambient.factor} × ${run.ccc.factor} = ${formatAmps(run.chosen.derated)} A.`);
-    lines.push(`That ${formatAmps(run.chosen.derated)} A has to cover ${formatAmps(run.imax)} A, and the ${run.ocpd} A device has to protect it. The ${run.terminalC}°C terminal column is ${run.chosen.termAmp} A with no derating, and it has to cover ${formatAmps(run.required)} A (125%).`);
+    lines.push(run.ocpdNone
+      ? `That ${formatAmps(run.chosen.derated)} A has to cover ${formatAmps(run.imax)} A. No overcurrent device is installed. The ${run.terminalC}°C terminal column is ${run.chosen.termAmp} A with no derating, and it has to cover ${formatAmps(run.required)} A (690.8(B)).`
+      : `That ${formatAmps(run.chosen.derated)} A has to cover ${formatAmps(run.imax)} A, and the ${run.ocpd} A device has to protect it. The ${run.terminalC}°C terminal column is ${run.chosen.termAmp} A with no derating, and it has to cover ${formatAmps(run.required)} A (125%).`);
   }
   return `<h3 class="section-title">${esc(title)}</h3><ul class="breakdown">${lines.map((line) => `<li>${esc(line)}</li>`).join("")}</ul>`;
 }
@@ -783,7 +811,10 @@ function extras(design) {
 function egcLine(run, label) {
   if (!run.egc) return "";
   const up = run.egc.proportional ? " It was increased with the ungrounded conductors." : "";
-  return `<p><strong>${esc(label)} equipment ground:</strong> ${esc(run.egc.label)}, from ${esc(run.cite.egcTable)}, based on the ${esc(run.ocpd)} A device.${esc(up)} It does not count as a current-carrying conductor.</p>`;
+  const basis = run.ocpdNone
+    ? `the ${esc(run.codeOcpd)} A current from 690.8(B), because no device is installed`
+    : `the ${esc(run.ocpd)} A device`;
+  return `<p><strong>${esc(label)} equipment ground:</strong> ${esc(run.egc.label)}, from ${esc(run.cite.egcTable)}, based on ${basis}.${esc(up)} It does not count as a current-carrying conductor.</p>`;
 }
 
 function conduitLine(run, label) {
@@ -900,6 +931,11 @@ function readNumbers() {
   readOptionalNumber("acModuleVmp", "acModuleVmp", () => { state.acFitTouched = false; });
   readOptionalNumber("acModuleImp", "acModuleImp", () => { state.acFitTouched = false; });
   readOptionalNumber("acModuleVocCoeff", "acModuleVocCoeff", () => { state.acFitTouched = false; });
+  const attic = document.getElementById("branchAtticC");
+  if (attic && attic.value !== "") {
+    state.branchAtticC = Number(attic.value);
+    state.branchAtticTouched = true;
+  }
   const length = document.getElementById("lengthFt");
   if (length) state.lengthFt = length.value === "" ? null : Number(length.value);
   const branchLength = document.getElementById("branchLengthFt");
@@ -1021,7 +1057,23 @@ function pick(id) {
   else if (step === "terminal") state.terminal = Number(id);
   else if (step === "insulation") state.insulation = id;
   else if (step === "conduit") state.conduit = id;
-  else if (step === "roofMain" || step === "roofBranch") applyRoof(step, id);
+  else if (step === "roofMain") applyRoof(step, id);
+  else if (step === "roofBranch") {
+    state.branchRoute = id;
+    if (id === "attic") {
+      state.branchOnRoof = false;
+      if (!state.branchAtticTouched) state.branchAtticC = Number(state.ambientC) + ATTIC_RISE_C;
+    } else {
+      state.branchOnRoof = true;
+      state.branchRaised = false;
+      state.branchRoofIn = 0.5;
+    }
+  } else if (step === "roofHeight") {
+    state.branchRoute = "surface";
+    state.branchOnRoof = true;
+    state.branchRaised = id === "yes";
+    state.branchRoofIn = state.branchRaised ? 2 : 0.5;
+  }
   render();
 }
 

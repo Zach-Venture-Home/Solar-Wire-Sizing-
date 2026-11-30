@@ -2,9 +2,9 @@
  * Minimum inverter or Powerwall count from the panel count and the
  * datasheet limits already stored on each device.
  */
-import { inverterById, inverterRating } from "./data/devices.js?v=11";
-import { catalogModule } from "./data/modules.js?v=11";
-import { territoryById } from "./data/states.js?v=11";
+import { inverterById, inverterRating } from "./data/devices.js?v=12";
+import { catalogModule } from "./data/modules.js?v=12";
+import { territoryById } from "./data/states.js?v=12";
 
 export function defaultModule(inverter) {
   if (inverter?.module?.watts) {

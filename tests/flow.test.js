@@ -404,6 +404,19 @@ describe("wizard steps follow the answers", () => {
     assert.equal(recommend(state).minimum, 2);
   });
 
+  it("routes the roof run across the roof or through the attic", () => {
+    const surface = enphase({ branchRoute: "surface" });
+    const surfaceIds = stepIds(surface);
+    assert.equal(surfaceIds.includes("roofHeight"), true);
+    assert.equal(surfaceIds.includes("roofAttic"), false);
+    assert.equal(wizardSteps(surface).find((item) => item.id === "roofBranch").title, "How is the roof run conduit routed?");
+    const attic = enphase({ branchRoute: "attic" });
+    const atticIds = stepIds(attic);
+    assert.equal(atticIds.includes("roofAttic"), true);
+    assert.equal(atticIds.includes("roofHeight"), false);
+    assert.ok(atticIds.indexOf("roofBranch") < atticIds.indexOf("roofAttic"));
+  });
+
   it("defaults to Qcells Q.TRON 435 W and lists JA Solar 440 W first", () => {
     const state = defaultState();
     assert.equal(state.moduleId, "qcells-qtron-435");

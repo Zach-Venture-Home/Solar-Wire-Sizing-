@@ -1,9 +1,9 @@
 /**
  * Turn wizard answers into the two sized runs (main AC and string/branch).
  */
-import { batteryById, inverterById, inverterRating } from "./data/devices.js?v=11";
-import { applyModule, catalogModule, moduleById, pairingWarnings, DEFAULT_MODULE_ID } from "./data/modules.js?v=11";
-import { territoryById } from "./data/states.js?v=11";
+import { batteryById, inverterById, inverterRating } from "./data/devices.js?v=12";
+import { applyModule, catalogModule, moduleById, pairingWarnings, DEFAULT_MODULE_ID } from "./data/modules.js?v=12";
+import { territoryById } from "./data/states.js?v=12";
 import {
   buildConduitResult,
   countCcc,
@@ -12,8 +12,8 @@ import {
   sizeRun,
   splitBranches,
   supplySideNote,
-} from "./engine.js?v=11";
-import { coldVoc, recommend, recommendAc } from "./layout.js?v=11";
+} from "./engine.js?v=12";
+import { coldVoc, recommend, recommendAc } from "./layout.js?v=12";
 
 export function buildDesign(state) {
   const inverter = inverterById(state.inverterId);
@@ -394,14 +394,15 @@ function buildBranch(state, inverter, rating, edition, warnings, flags) {
       neutralCarries: false,
     });
     const imax = layout.fullest * rating.amps;
+    const roof = roofRunConditions(state);
     const run = sizeRun({
       imax,
       material: "cu",
       terminalC: state.terminal,
-      ambientC: state.ambientC,
+      ambientC: roof.ambientC,
       edition,
-      onRoof: state.branchOnRoof,
-      distanceIn: state.branchRoofIn,
+      onRoof: roof.onRoof,
+      distanceIn: roof.distanceIn,
       insulation: state.insulation,
       ccc: ccc.total,
       fixedOcpd: 20,
@@ -437,12 +438,11 @@ function buildBranch(state, inverter, rating, edition, warnings, flags) {
       });
       return null;
     }
-    const parallel = Math.max(1, state.stringsParallel || 1);
     const inConduit = Math.max(1, state.stringsInConduit || 1);
     const pv = inverter.pv;
-    if (pv && parallel * isc > pv.isc + 1e-6) {
+    if (pv && isc > pv.isc + 1e-6) {
       warnings.push(
-        `${parallel} × ${isc} A Isc is ${round(parallel * isc)} A. The ${inverter.name} data sheet limit is ${pv.isc} A Isc per MPPT` +
+        `${isc} A Isc is above the ${inverter.name} data sheet limit of ${pv.isc} A Isc per MPPT` +
           (pv.iscJumper ? ` (${pv.iscJumper} A if two MPPTs are jumpered).` : "."),
       );
     }
@@ -453,18 +453,21 @@ function buildBranch(state, inverter, rating, edition, warnings, flags) {
       otherCircuits: state.otherCircuitsBranch,
       neutralCarries: false,
     });
-    // 690.8(A): maximum current is 125% of Isc. sizeRun applies 125% again.
-    const imax = isc * 1.25 * parallel;
+    // One string: 690.8(A) is 125% of Isc. sizeRun applies 125% again for the terminals.
+    // Strings are not added together. Each pair stays on its own MPPT.
+    const imax = isc * 1.25;
+    const roof = roofRunConditions(state);
     const run = sizeRun({
       imax,
       material: "cu",
       terminalC: state.terminal,
-      ambientC: state.ambientC,
+      ambientC: roof.ambientC,
       edition,
-      onRoof: state.branchOnRoof,
-      distanceIn: state.branchRoofIn,
+      onRoof: roof.onRoof,
+      distanceIn: roof.distanceIn,
       insulation: state.insulation,
       ccc: ccc.total,
+      ocpdRequired: false,
       minConductorId: "10",
       lengthFt: state.branchLengthFt,
       voltage: state.stringVoltage || null,
@@ -477,13 +480,10 @@ function buildBranch(state, inverter, rating, edition, warnings, flags) {
     run.kind = "string";
     run.cccDetail = ccc;
     run.inConduit = inConduit;
-    run.parallel = parallel;
+    run.parallel = 1;
     run.isc = isc;
     run.companyMinimum = true;
-    run.fuseNote =
-      parallel <= 1
-        ? "A single PV source circuit often does not need a fuse where the conductors are sized for the only available current (690.9). The breaker/fuse size shown is the 125% device if you do protect the circuit."
-        : "Paralleled strings are a PV source circuit that is normally fused. The device shown is the next standard size at or above 125% of the 690.8(A) current.";
+    run.fuseNote = "None required (string direct to MPPT, 690.9(A)). Each string is its own pair. Other strings in the conduit count for derating and fill only.";
     return run;
   }
   return null;
@@ -514,6 +514,29 @@ function batteryCurrent(battery, state) {
   return { amps: battery.amps };
 }
 
+export const ATTIC_RISE_C = 20;
+
+/** Roof-run temperature. Attic uses the outdoor design temperature plus 20°C and no rooftop adder. */
+export function roofRunConditions(state) {
+  if (state.branchRoute === "attic") {
+    const outdoor = Number.isFinite(Number(state.ambientC)) ? Number(state.ambientC) : 33;
+    const attic = state.branchAtticTouched && Number.isFinite(Number(state.branchAtticC))
+      ? Number(state.branchAtticC)
+      : outdoor + ATTIC_RISE_C;
+    return { onRoof: false, distanceIn: 0, ambientC: attic, route: "attic" };
+  }
+  if (state.branchRoute === "surface") {
+    const raised = state.branchRaised === true;
+    return { onRoof: true, distanceIn: raised ? 2 : 0.5, ambientC: state.ambientC, route: "surface" };
+  }
+  return {
+    onRoof: !!state.branchOnRoof,
+    distanceIn: state.branchRoofIn ?? 0.5,
+    ambientC: state.ambientC,
+    route: state.branchOnRoof ? "surface" : "off",
+  };
+}
+
 function clamp(n, min, max) {
   return Math.min(max, Math.max(min, n));
 }
@@ -533,7 +556,7 @@ export function headline(run) {
   }
   return {
     wire: describeConductor(run.chosen.conductor, run.material),
-    ocpd: run.fixedOcpd ? `${run.ocpd} A` : `${run.ocpd} A`,
+    ocpd: run.ocpdNone ? "None required" : `${run.ocpd} A`,
     conduit: run.conduit?.emt?.label || "—",
   };
 }

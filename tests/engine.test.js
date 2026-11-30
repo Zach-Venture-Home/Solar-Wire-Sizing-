@@ -289,11 +289,52 @@ describe("Enphase branches and Tesla strings", () => {
     assert.equal(design.main.imax, 32);
     assert.equal(design.main.required, 40);
     assert.equal(design.main.ocpd, 40);
-    // 690.8(A) = 12 * 1.25 = 15; 690.8(B) = 18.75; device 20 A; #10 floor.
+    // 690.8(A) = 12 * 1.25 = 15; 690.8(B) = 18.75. No device: the string lands on its MPPT. #10 floor.
     assert.equal(design.branch.imax, 15);
     assert.equal(design.branch.required, 18.75);
-    assert.equal(design.branch.ocpd, 20);
+    assert.equal(design.branch.ocpdNone, true);
+    assert.equal(design.branch.codeOcpd, 20);
     assert.equal(design.branch.chosen.conductor.id, "10");
+  });
+
+  it("sizes each Powerwall string alone, in the attic and on the roof", () => {
+    const cases = [
+      { strings: 2, route: "attic", wire: "10" },
+      { strings: 4, route: "attic", wire: "10" },
+      { strings: 6, route: "attic", wire: "8" },
+      { strings: 2, route: "surface", wire: "10" },
+      { strings: 4, route: "surface", wire: "8" },
+      { strings: 6, route: "surface", wire: "6" },
+    ];
+    for (const item of cases) {
+      const state = defaultState();
+      state.inverterId = "pw3";
+      state.outputId = "48";
+      state.inverterCount = 1;
+      state.moduleIsc = 13.82;
+      state.stringsParallel = 2;
+      state.stringsInConduit = item.strings;
+      state.edition = 2023;
+      state.ambientC = 33;
+      state.branchRoute = item.route;
+      state.branchRaised = false;
+      state.branchAtticTouched = true;
+      state.branchAtticC = 53;
+      const design = buildDesign(state);
+      const label = `${item.strings} ${item.route}`;
+      assert.equal(design.branch.imax, 17.275, label);
+      assert.equal(design.branch.required, 21.594, label);
+      assert.equal(design.branch.ocpdNone, true, label);
+      assert.equal(design.branch.cccDetail.total, item.strings * 2, label);
+      assert.equal(design.branch.chosen.conductor.id, item.wire, label);
+      assert.ok(design.branch.fuseNote.includes("690.9(A)"), label);
+      if (item.route === "attic") {
+        assert.equal(design.branch.roof.adder, 0, label);
+        assert.equal(design.branch.ambientC, 53, label);
+      } else {
+        assert.equal(design.branch.roof.adder, 33, label);
+      }
+    }
   });
 });
 

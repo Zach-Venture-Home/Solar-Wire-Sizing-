@@ -16,7 +16,7 @@ import {
   citations,
   conductorById,
   fillPercent,
-} from "./data/nec.js?v=11";
+} from "./data/nec.js?v=12";
 
 const EPS = 1e-6;
 
@@ -218,6 +218,7 @@ export function sizeRun(spec) {
   const cite = citations(edition);
   const required = imax * 1.25;
   const codeOcpd = nextStandardAtOrAbove(required);
+  const ocpdRequired = spec.ocpdRequired !== false;
   const ocpd = fixedOcpd ?? codeOcpd;
 
   const roof = rooftopAdderC({ edition, onRoof, distanceIn, insulation });
@@ -244,7 +245,13 @@ export function sizeRun(spec) {
     if (amb.factor != null && cccInfo.factor != null) {
       derated = amp90 * amb.factor * cccInfo.factor;
       check2Load = derated + EPS >= imax;
-      protection = deviceProtects(derated, ocpd, conductor.id, material);
+      protection = ocpdRequired
+        ? deviceProtects(derated, ocpd, conductor.id, material)
+        : {
+            ok: true,
+            rule: "690.9(A)",
+            detail: "No overcurrent device is required. The derated conductor covers the maximum circuit current.",
+          };
     }
     const check2 = check2Load && protection.ok;
     const belowSupply = supplyFloor != null && conductorIndex(conductor.id) < conductorIndex(supplyFloor);
@@ -315,6 +322,7 @@ export function sizeRun(spec) {
     ocpd,
     codeOcpd,
     fixedOcpd,
+    ocpdNone: !ocpdRequired,
     ocpdBelowRequired: fixedOcpd != null && codeOcpd != null && fixedOcpd + EPS < required,
     material,
     terminalC: column,
